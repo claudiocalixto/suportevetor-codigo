@@ -1,5 +1,155 @@
 # Mudanças
 
+## Em desenvolvimento (Máquina B, a partir do `17e27b2`)
+
+### Console Técnico para o Mac
+
+- **`macos.yml`:** nova entrada **`perfil`** (`cliente` ou `console`). Com `console`, o app sai com o nome interno do Console (`NomeConsole` ou `Console<NomeTecnico>`), `CADENA_PERFIL=console` na compilação do Rust e `APP_TYPE=tech` no Flutter.
+- **Arquivos:** `suporte-vX.Y.Z-console-macos-arm64.dmg` e `-x64.dmg`, nos artefatos `macos-console-<arch>`. O Cliente continua saindo como `-client-macos-<arch>.dmg`.
+- **Assinatura:** só a local (ad-hoc), como no Cliente. O Mac pede para liberar na primeira abertura, e o Console do Mac não se atualiza sozinho.
+- **Para compilar:** `gh workflow run macos.yml --ref <branch> -f marca=vetor -f versao=X.Y.Z -f numero=N -f perfil=console`.
+
+### Tela Início do painel redesenhada
+
+- **Um pedido só:** `GET /admin/dashboard/resumo?dias=7|30` (`controller/admin/cadena_inicio.go`), repetido a cada minuto. Atendimento segue a regra do B.I.: acesso com técnico, sem os computadores internos.
+- **Cabeçalho:**
+  - saudação pela hora do dia, a data e o resumo de hoje (atendimentos, técnicos e clientes);
+  - "Atualizado às …", com o botão de atualizar;
+  - a escolha **7 dias / 30 dias**, que vale para o gráfico, o ranking e os clientes e fica lembrada no navegador.
+- **Quatro indicadores**, cada um levando à tela correspondente:
+  - **Atendimentos hoje:** comparados com o mesmo dia da semana passada até a mesma hora (▲/▼), com uma minilinha do período.
+  - **Em andamento agora:** os acessos abertos, com os técnicos conectados e um ponto "ao vivo".
+  - **Computadores online:** "X de Y", com uma barra de porcentagem.
+  - **Tempo atendendo hoje:** as horas, os técnicos e os clientes, com uma minilinha das horas.
+- **Atendimentos por dia:** barras com o dia de hoje destacado, a linha tracejada da média e a linha dos computadores novos. A dica mostra as horas e quantos técnicos atenderam.
+- **Técnicos:** ranking com medalhas para os 3 primeiros, barra, horas e clientes. Um clique abre o B.I. já filtrado pelo técnico e pelo período.
+- **Últimos atendimentos:** técnico → cliente, quando, empresa, tipo e duração (ou "em andamento"). O botão ▶ assiste à gravação ali mesmo.
+- **Horários de pico (30 dias):** mapa dia da semana × hora, com o horário e o dia de mais movimento.
+- **Sistema operacional:** mantido.
+- **Versão do Cliente:** a porcentagem de computadores na versão mais nova e as versões que ficaram para trás, com quantos estão online.
+- **Clientes mais atendidos:** um clique abre o B.I. filtrado pelo cliente.
+- **B.I.:** passa a aceitar `?inicio=&fim=&tecnico=&busca=&aba=` na URL.
+- **`atualizar_api.ps1`:** gera o `views/home/index.vue` (tela Início + Downloads) em vez de editar o original.
+- **Gráficos:** o `MarkLineComponent` foi registrado no ECharts (`hooks/common/echarts.ts`).
+
+### Tela Início do painel: gráficos corrigidos
+
+- **"Última semana" vazio:** o gráfico ia de segunda a domingo pelo número do dia e não mostrava nada quando a semana virava o mês (30/11 a 06/12). Agora é **"Últimos 7 dias"** (hoje e os 6 anteriores).
+- **O que ele mostra:**
+  - **Antes:** usuários criados e a tabela `peer`, que fica vazia. As duas séries eram empilhadas (somadas).
+  - **Agora:** **atendimentos** (mesma regra do B.I., sem os computadores internos) e **computadores novos** por dia, em linhas separadas.
+  - O eixo mostra o dia da semana e a data; a dica, a data por extenso.
+- **"Sistema operacional":**
+  - **Antes:** com 16 sistemas, a legenda ficava por cima da rosca, os nomes saíam cortados e a borda branca riscava o modo escuro.
+  - **Agora:**
+    - os 7 sistemas mais usados, e o resto em "Outros" (a dica de "Outros" lista cada um);
+    - o total no meio;
+    - a legenda à direita, com a quantidade;
+    - a legenda vai para baixo quando o quadro é estreito (celular).
+- **Gráficos em "loading" para sempre:** quando os dados chegavam antes do gráfico ter tamanho (página recarregada), eles eram descartados (`hooks/common/echarts.ts`). Agora ficam guardados até o gráfico existir.
+- Os números dos cartões ficam brancos também no modo escuro, e foi tirado o quadro duplicado em volta dos gráficos.
+
+### B.I. de atendimentos (painel)
+
+- **Pedido:** saber quanto cada técnico atendeu e quantos acessos fez, num relatório sintético e num detalhado.
+- **Regras, aprovadas em 30/11:**
+  - atendimento é acesso com técnico; os acessos sem técnico contam como "sem conexão";
+  - os computadores marcados como **internos** ficam fora;
+  - as horas são o tempo com o acesso aberto, só dos acessos encerrados; os sem fim aparecem como "em aberto";
+  - os acessos com menos de 1 minuto contam, e também aparecem num indicador próprio.
+- **Conta do técnico no acesso:**
+  - **Acessos novos:** o `audit.user_id` passa a ser gravado quando o Cliente informa o técnico. A conta é a que entrou por último naquele PC antes do acesso; se não houver, vale o nome igual ao de uma conta.
+  - **Acessos antigos:** a mesma regra é aplicada na hora do relatório, sem alterar o banco (`backend/app/cadenabi`).
+- **Computador interno:** a coluna nova `device.interno` aparece em Dispositivos como a etiqueta "Interno", e a edição tem a chave "Computador interno". Serve para os PCs da equipe e as máquinas de teste.
+- **Tela "B.I. de atendimentos"** (menu, logo abaixo de Início), com filtros de período (atalhos Hoje, 7 dias, 30 dias, Este mês e Mês passado), técnico, empresa e cliente:
+  - **Sintético:**
+    - 10 indicadores: atendimentos, técnicos ativos, clientes, horas, duração típica (mediana), acessos curtos, em aberto, sem conexão, transferências e gravações.
+    - Tabela por técnico, com todas as contas, inclusive as que não atenderam. Um clique na linha abre o detalhado daquele técnico.
+    - Gráfico de atendimentos por dia (as horas aparecem na dica) e mapa dia da semana × hora.
+    - Tabelas dos clientes mais atendidos e por empresa.
+    - CSV de cada tabela.
+  - **Detalhado:** um acesso por linha (início, duração, técnico e PC, cliente, empresa, tipo, transferências, gravação com o botão Assistir, nota e IP), paginado, com CSV de tudo.
+  - Gravações e transferências são contadas uma vez só, mesmo quando dois acessos ao mesmo cliente se sobrepõem.
+  - O auditor também vê o B.I. (só leitura).
+- **API:** `GET /admin/bi/resumo` e `GET /admin/bi/acessos` (`controller/admin/cadena_bi.go`).
+- **Teste com uma cópia do banco de produção** (`migrate-db` para um SQLite descartável):
+  - Os números bateram com a varredura: 226 atendimentos em novembro, 81 clientes e 73 h. Gravações e transferências ficaram dentro do total real.
+  - Marcar a VM de teste como interna tirou os 41 acessos dela.
+  - Um acesso novo simulado foi ligado à conta certa.
+  - O vídeo toca pelo B.I.
+
+### FTP padrão das gravações para todos os técnicos (painel)
+
+- **Pedido:** configurar o FTP técnico por técnico dá trabalho quando todos usam o mesmo. Por isso, o painel ganhou um FTP padrão que vale para todos, e a configuração individual continua valendo como exceção.
+- **Regra (`backend/app/cadenaftp`):** vale a configuração própria do usuário. Sem ela, vale o FTP padrão. Sem os dois, o técnico configura no programa. O `/api/cadena/ftp` também devolve `origem` (`usuario` ou `padrao`).
+- **Painel:**
+  - **Usuários:** botão "FTP padrão" com o interruptor "Usar um FTP padrão para todos" e os mesmos campos do cadastro. A senha não volta para a tela, e em branco mantém a atual.
+  - **Lista:** nova coluna "FTP", com "Próprio" ou "Padrão".
+  - **Cadastro:** o interruptor passou a se chamar "Configuração própria para este usuário".
+- **API:** o padrão fica em `system_settings` (chaves `cadena_ftp_padrao_*`), sem coluna nova. As rotas são `GET /admin/ftp/padrao` e `POST /admin/ftp/padrao/save`. Cada gravação fica no registro de ações como "Alterou o FTP padrão das gravações", sem a senha.
+- **Técnico e Console:** nada muda. O programa já busca o `/api/cadena/ftp`, e o Console das 09:50 de 30/11 serve.
+- **Testado numa API descartável:**
+  - sem padrão, nada é definido;
+  - padrão incompleto é recusado;
+  - com padrão, o técnico recebe os dados;
+  - a configuração própria vence o padrão;
+  - senha em branco mantém a atual;
+  - desligar volta a `gerenciado: false`.
+  - A tela também foi testada no navegador.
+
+### FTP das gravações definido no cadastro do usuário (painel)
+
+- **Pedido:** configurar o FTP de cada técnico pelo painel, para garantir que todos fiquem com a configuração certa e para facilitar a gestão.
+- **Painel (Usuários > Editar):** seção nova "Envio das gravações (FTP)", com o interruptor "Definir o FTP pelo painel" e os campos endereço externo, endereço na rede local (opcional), usuário, senha e pasta (padrão `/gravacoes`).
+  - A senha só é enviada ao servidor. A lista de usuários diz apenas se há senha (`ftp_tem_senha`). Senha em branco na edição mantém a atual.
+  - Ligar sem endereço, usuário ou senha dá o aviso `FtpIncompleto`.
+  - O registro de ações do painel já esconde qualquer campo com "senha" no nome.
+  - A seção não aparece para auditor.
+- **API:** colunas `user.ftp_ativo`, `ftp_servidor`, `ftp_servidor_local`, `ftp_usuario`, `ftp_senha` e `ftp_pasta`, criadas pelo `sync` do `atualizar_api.ps1`. O endereço novo `POST /api/cadena/ftp` usa o token do técnico e devolve `{gerenciado: false}` ou os dados completos.
+- **Técnico e Console (`cadena_ftp.rs`):** o programa busca o FTP no painel ao entrar na conta, a cada atualização dos dados do usuário (ao abrir o programa), ao abrir a tela do FTP e a cada 10 minutos.
+  - Com o FTP definido no painel, o programa grava o `vetor-ftp.txt` com a linha `origem=painel` e envia as gravações pendentes.
+  - **Tela local:** com a configuração vinda do painel, os campos, o interruptor, o Salvar e o Desligar ficam travados, com o aviso "Definido pelo painel". O Testar conexão continua disponível.
+  - Se o painel deixar de definir, o arquivo que veio dele é apagado e a tela local volta a valer. Sem rede, sem conta ou com a API antiga (404), nada muda.
+- Testado numa API descartável (SQLite, porta 21144): ligar sem senha recusa, ligar completo entrega os dados ao técnico, editar sem senha mantém a atual e desligar devolve `gerenciado: false`. O formulário do painel foi testado no navegador.
+
+### Técnico e Console: chat flutuante e escolha do modo nas Configurações
+
+- **Pedido:** o painel na lateral tirava espaço da tela remota, e faltava uma opção para o chat abrir direto em janela separada.
+- **Chat flutuante (novo modo padrão):** um quadro por cima da tela remota, dentro da janela do acesso.
+  - Para mover, arraste o cabeçalho. Para mudar o tamanho, arraste as bordas ou os cantos (mínimo de 280 × 260 px). O quadro não sai da área do acesso. O programa lembra a posição e o tamanho (`cadena-chat-flutuante`).
+  - **Minimizar** vira um botão pequeno com o nome do cliente. Quando chega mensagem, ele mostra a quantidade e a última mensagem, com borda de destaque. Mensagem do cliente não abre o quadro minimizado. Clicar no botão abre o chat.
+  - Com o mouse fora do quadro e o campo sem foco, ele fica transparente (60%), e dá para ver a tela por baixo. Com o mouse em cima ou durante a digitação, ele volta ao normal.
+  - Fora do quadro, os cliques vão para a tela remota. O quadro fica numa camada própria em volta da tela remota, não no overlay do RustDesk que causava a tela branca.
+- **Menu "Onde mostrar o chat" no cabeçalho:** flutuante, encaixado na lateral ou janela separada. A troca vale só para aquele acesso.
+  - Na janela separada, o botão "Voltar para dentro da janela do acesso" usa o modo das Configurações. Se o padrão for a janela separada, ele volta como flutuante.
+  - Abrir a janela separada não muda mais o padrão para todos os acessos.
+- **Configurações > Geral > Interface e abas:**
+  - "O chat com o cliente abre:" define o modo de cada acesso novo: flutuante, janela separada ou lateral (`cadena-chat-modo`).
+  - "Chat flutuante fica transparente com o mouse fora dele" vem ligada (`enable-cadena-chat-transparente`).
+
+### Técnico e Console: chat novo, num painel ao lado da tela remota
+
+- **Problema 1:** no Console, com o acesso numa aba, clicar no chat às vezes deixava a tela remota branca. O chat não abria e o teclado não funcionava. Numa janela separada, funcionava.
+  - **Causa:** a janela flutuante do chat do RustDesk é um `OverlayEntry` preso ao `BlockableOverlayState` da `RemotePage`. A página recria esse estado a cada reconstrução (`remote_page.dart`, "Recreate the block state"), e na aba do Console isso acontece o tempo todo.
+  - **Efeito:** o chat ficava num overlay que já não existia. A proteção de foco (`middleBlocked`) voltava a falso, e a tela remota tomava o teclado do chat.
+- **Problema 2:** quando o técnico fechava o chat e abria de novo, o histórico se perdia. Ele também se perdia ao mover o acesso entre o Console e a janela separada, porque cada janela tem a própria memória.
+- **Problema 3:** as mensagens não diziam quem tinha escrito.
+- **Correção (`scripts/modelos/cadena_chat.dart`, ligado pelo `2_marca.ps1`):**
+  - **Painel à direita da tela remota.** Não é mais uma janela flutuante e não depende do overlay. Ele abre pelo botão Chat da barra ou sozinho quando chega uma mensagem. Nesse segundo caso, o teclado continua na tela remota.
+  - **Largura do painel:** ajustável arrastando a borda esquerda, de 260 a 760 px. O programa lembra a largura (opção local `cadena-chat-largura`).
+  - **Janela separada:** o botão "Abrir em janela separada" leva o chat para uma janela própria do Windows. Ela pode ser movida para qualquer lugar, inclusive para o outro monitor, e redimensionada livremente.
+    - O programa lembra o modo, a posição e o tamanho (`cadena-chat-modo`, `cadena-chat-janela`). Enquanto o modo for janela, o botão Chat e as mensagens do cliente abrem a janela.
+    - O botão "Voltar para o painel" devolve o chat ao lado da tela remota.
+    - **Como funciona:** cada janela do RustDesk tem a própria memória. A janela do chat pede o envio à janela do acesso (`cadena_chat_enviar`) e recebe dela cada mensagem (`cadena_chat_msg`). As chamadas passam pelo `setMethodHandler` do `multi_window_manager.dart`.
+    - **Fim do acesso:** quando o acesso termina, a janela mostra "Acesso encerrado" e bloqueia o envio. Se o acesso só mudou de janela (Console ↔ janela separada), ela se fecha.
+    - **Reaproveitamento:** fechar a janela só a esconde, para reaproveitar depois, como o RustDesk faz com as janelas de acesso.
+  - **Cabeçalho do painel:** nome do cliente (o apelido do painel, o nome do computador ou o usuário), ID e usuário do Windows.
+  - **Mensagens:** cada uma traz o nome de quem escreveu (o operador da conta da API ou o cliente) e a hora. Há separadores de dia ("Hoje", "Ontem", data) e de atendimento ("Atendimentos anteriores" e "Este atendimento"). As mensagens de atendimentos anteriores aparecem esmaecidas.
+  - **Campo de texto:** Enter envia e Shift+Enter quebra a linha.
+  - **Histórico em disco:** fica em `%APPDATA%\<empresa>\<programa>\cadena_chat\<id>.json`, por computador, com 30 dias e até 400 mensagens. Fechar o painel, reconectar ou mover o acesso de janela não perde mais a conversa.
+  - **Teclado:** com o campo do chat em foco, a tela remota só volta a pegar o teclado com um clique nela (`_windowsCanFocusRemoteInput`).
+- No Cliente (janela de aprovação) nada mudou. O chat dele continua o do RustDesk.
+
 ## 1.1.5 (número interno 20)
 
 Compilada em 25/11/2026, **só para Windows de 64 bits**, sem x86 e sem APKs. A release entregue (`publicar\v1.1.5`) leva:

@@ -27,6 +27,14 @@ on:
         description: 'Numero interno da versao'
         required: true
         default: '14'
+      perfil:
+        description: 'Programa: cliente ou console (Console Tecnico, acessos em abas)'
+        required: true
+        default: 'cliente'
+        type: choice
+        options:
+          - cliente
+          - console
   push:
     branches: [mac]
     paths:
@@ -39,13 +47,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-${{ github.ref }}
+  group: macos-${{ github.ref }}-${{ inputs.perfil || 'cliente' }}
   cancel-in-progress: true
 
 env:
   TAG_RUSTDESK: '1.5.3'
   CADENA_VERSAO: ${{ inputs.versao || '1.0.0' }}
   CADENA_NUMERO: ${{ inputs.numero || '14' }}
+  # cliente: SuporteX (so recebe acesso). console: ConsoleTecnicoX, o Tecnico com os acessos em abas
+  # (CADENA_PERFIL=console no cargo, lido por option_env! no codigo da marca, e APP_TYPE=tech no Flutter)
+  CADENA_PERFIL_MAC: ${{ inputs.perfil || 'cliente' }}
   # Mesmas versoes do CI oficial do RustDesk 1.5.3 (flutter-build.yml e bridge.yml)
   MAC_RUST_VERSION: '1.81'
   BRIDGE_RUST_VERSION: '1.75'
@@ -121,11 +132,24 @@ jobs:
           }
           Copy-Item C:\cb\marca-gerada\icone-1024.png $out\
           . .\scripts\configuracao.ps1
+          # Console: mesmo nome interno do Windows (NomeConsole ou Console<NomeTecnico>), que o codigo da marca usa
+          # como app-name; o RustDesk do Mac procura /Applications/<app-name>.app
+          if ($env:CADENA_PERFIL_MAC -eq 'console') {
+            $app = if ($Marca.NomeConsole) { $Marca.NomeConsole } else { "Console$($Marca.NomeTecnico)" }
+            $exibido = if ($Marca.ExibidoConsole) { $Marca.ExibidoConsole } else { "Console $($Marca.ExibidoTecnico)" }
+            $perfil = 'console'; $tipo = 'tech'; $arquivo = 'console'
+          } else {
+            $app = $Marca.NomeCliente; $exibido = $Marca.ExibidoCliente
+            $perfil = ''; $tipo = 'client'; $arquivo = 'client'
+          }
           $info = @(
-            "CADENA_APP=$($Marca.NomeCliente)",
-            "CADENA_EXIBIDO=$($Marca.ExibidoCliente)",
-            "CADENA_BUNDLE=$($Marca.Organizacao).$($Marca.NomeCliente.ToLower())",
-            "CADENA_EMPRESA=$($Marca.Empresa)"
+            "CADENA_APP=$app",
+            "CADENA_EXIBIDO=$exibido",
+            "CADENA_BUNDLE=$($Marca.Organizacao).$($app.ToLower())",
+            "CADENA_EMPRESA=$($Marca.Empresa)",
+            "CADENA_PERFIL=$perfil",
+            "CADENA_APP_TYPE=$tipo",
+            "CADENA_ARQUIVO=$arquivo"
           )
           # Linhas em LF: o arquivo e lido no macOS (com CRLF, o nome do app levava um \r no fim)
           [IO.File]::WriteAllText("$out\marca.env", (($info -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
@@ -263,10 +287,10 @@ jobs:
             -e "s/^PRODUCT_COPYRIGHT = .*/PRODUCT_COPYRIGHT = ${CADENA_EMPRESA}. Baseado no RustDesk (AGPL-3.0)./" \
             flutter/macos/Runner/Configs/AppInfo.xcconfig
           cat flutter/macos/Runner/Configs/AppInfo.xcconfig
-          # Perfil do Cliente no Flutter e o servico copiado para dentro do app com o nome novo
-          sed -i '' -e "s#flutter build macos --release')#flutter build macos --release --dart-define=APP_TYPE=client')#" \
+          # Perfil no Flutter (client no Cliente, tech no Console) e o servico copiado para dentro do app com o nome novo
+          sed -i '' -e "s#flutter build macos --release')#flutter build macos --release --dart-define=APP_TYPE=${CADENA_APP_TYPE}')#" \
             -e "s#/Release/RustDesk.app/Contents/MacOS/#/Release/${CADENA_APP}.app/Contents/MacOS/#" build.py
-          grep -q "APP_TYPE=client" build.py
+          grep -q "APP_TYPE=${CADENA_APP_TYPE}" build.py
           grep -q "/Release/${CADENA_APP}.app/Contents/MacOS/" build.py
           grep -q "PRODUCT_NAME = ${CADENA_APP}" flutter/macos/Runner/Configs/AppInfo.xcconfig
           # Icone do app (.icns) a partir do icone da marca
@@ -357,7 +381,7 @@ jobs:
           test -x "$APP/Contents/MacOS/service"
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep --verbose=2 "$APP"
-          DMG="suporte-v${CADENA_VERSAO}-client-macos-${{ matrix.job.arch }}.dmg"
+          DMG="suporte-v${CADENA_VERSAO}-${CADENA_ARQUIVO}-macos-${{ matrix.job.arch }}.dmg"
           CREATE_DMG="$(readlink -f "$(command -v create-dmg)")"
           sed -i '' -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG" || true
           create-dmg --volname "${CADENA_EXIBIDO}" --icon "${CADENA_APP}.app" 200 190 --hide-extension "${CADENA_APP}.app" \
@@ -367,6 +391,6 @@ jobs:
 
       - uses: actions/upload-artifact@v6
         with:
-          name: macos-${{ matrix.job.arch }}
+          name: macos-${{ env.CADENA_ARQUIVO }}-${{ matrix.job.arch }}
           path: ${{ env.DMG }}
           if-no-files-found: error
