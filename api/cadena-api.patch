@@ -80,10 +80,10 @@ index 3178ec3..e892241 100644
  
 diff --git a/backend/app/controller/admin/cadena.go b/backend/app/controller/admin/cadena.go
 new file mode 100644
-index 0000000..1d7a1cd
+index 0000000..0e2c531
 --- /dev/null
 +++ b/backend/app/controller/admin/cadena.go
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,284 @@
 +package admin
 +
 +// CadenaTech: telas do painel acrescentadas pelo CadenaTech.
@@ -121,6 +121,10 @@ index 0000000..1d7a1cd
 +	b.Handle("POST", "/connections/disconnect", "HandleDesconectar")
 +	b.Handle("GET", "/alarms/list", "HandleAlertas")
 +	b.Handle("GET", "/console/list", "HandleAcoesPainel")
++	b.Handle("GET", "/ftp/padrao", "HandleFtpPadrao")           // cadena_ftp.go
++	b.Handle("POST", "/ftp/padrao/save", "HandleSalvarFtpPadrao") // cadena_ftp.go
++	b.Handle("GET", "/bi/resumo", "HandleBiResumo")                // cadena_bi.go
++	b.Handle("GET", "/bi/acessos", "HandleBiAcessos")              // cadena_bi.go
 +}
 +
 +// HandleAcoesPainel: registro das acoes do painel (console_audit), do mais novo ao mais antigo
@@ -365,18 +369,24 @@ index 0000000..1d7a1cd
 +	return c.Success(list, "ok")
 +}
 diff --git a/backend/app/controller/admin/dashboard.go b/backend/app/controller/admin/dashboard.go
-index 3507c2d..b18eda9 100644
+index 3507c2d..29f42b0 100644
 --- a/backend/app/controller/admin/dashboard.go
 +++ b/backend/app/controller/admin/dashboard.go
-@@ -3,6 +3,8 @@ package admin
+@@ -1,10 +1,12 @@
+ package admin
+ 
  import (
- 	"fmt"
+-	"fmt"
++	"rustdesk-api-server-pro/app/cadenabi"
  	"rustdesk-api-server-pro/app/model"
++	"sort"
 +	"strings"
 +	"time"
  
- 	"github.com/golang-module/carbon/v2"
+-	"github.com/golang-module/carbon/v2"
  	"github.com/kataras/iris/v12"
+ 	"github.com/kataras/iris/v12/mvc"
+ )
 @@ -13,6 +15,27 @@ type DashboardController struct {
  	basicController
  }
@@ -414,54 +424,95 @@ index 3507c2d..b18eda9 100644
  	if err != nil {
  		return c.Error(nil, err.Error())
  	}
-@@ -51,33 +74,29 @@ func (c *DashboardController) GetDashboardLineCharts() mvc.Result {
- 	startOfWeekString := startOfWeek.ToDateTimeString()
- 	endOfWeekString := endOfWeek.ToDateTimeString()
+@@ -43,56 +66,51 @@ func (c *DashboardController) GetDashboardStat() mvc.Result {
+ 	}, "ok")
+ }
  
++// GetDashboardLineCharts: grafico "Ultimos 7 dias" da tela Inicio.
++// CadenaTech: o original ia de segunda a domingo pelo numero do dia do mes e ficava vazio quando a semana virava
++// o mes (30/11 a 06/12); e contava usuarios criados e a tabela peer (vazia). Agora: os ultimos 7 dias (hoje e os
++// 6 anteriores), com os atendimentos (mesma regra do B.I.: com tecnico, sem os computadores internos) e os
++// computadores novos de cada dia.
+ func (c *DashboardController) GetDashboardLineCharts() mvc.Result {
+-	now := carbon.Now()
+-	startOfWeek := now.SetWeekStartsAt(carbon.Monday).StartOfWeek()
+-	endOfWeek := now.SetWeekStartsAt(carbon.Monday).EndOfWeek()
+-
+-	startOfWeekString := startOfWeek.ToDateTimeString()
+-	endOfWeekString := endOfWeek.ToDateTimeString()
+-
 -	type lineChartsData struct {
 -		Value int    `json:"value"`
 -		Date  string `json:"date"`
-+	// CadenaTech: conta por dia aqui, e nao com date()/crases no SQL, para funcionar em SQLite, MySQL e PostgreSQL
-+	porDia := func(bean interface{}) (map[string]int, error) {
-+		var datas []struct {
-+			CreatedAt time.Time `xorm:"'created_at'"`
-+		}
-+		err := c.Db.Table(bean).Cols("created_at").Where("created_at between ? and ?", startOfWeekString, endOfWeekString).Find(&datas)
-+		dados := make(map[string]int)
-+		for _, d := range datas {
-+			dados[d.CreatedAt.Format("2006-01-02")]++
-+		}
-+		return dados, err
- 	}
+-	}
++	agora := time.Now()
++	hoje := time.Date(agora.Year(), agora.Month(), agora.Day(), 0, 0, 0, 0, time.Local)
++	inicio := hoje.AddDate(0, 0, -6)
  
 -	var userList = make([]lineChartsData, 0)
 -	err := c.Db.Table(&model.User{}).Select("count(*) as `value`, date(created_at) as `date`").Where("created_at between ? and ?", startOfWeekString, endOfWeekString).GroupBy("`date`").Find(&userList)
-+	userData, err := porDia(&model.User{})
++	d, err := cadenabi.Carregar(c.Db, cadenabi.Filtro{Inicio: inicio.Format("2006-01-02"), Fim: hoje.Format("2006-01-02")}, false)
  	if err != nil {
  		return c.Error(nil, err.Error())
  	}
- 
+-
 -	var userData = make(map[string]int)
 -	for _, r := range userList {
 -		userData[r.Date] = r.Value
--	}
--
--	var peerList = make([]lineChartsData, 0)
--	err = c.Db.Table(&model.Peer{}).Select("count(*) as `value`, date(created_at) as `date`").Where("created_at between ? and ?", startOfWeekString, endOfWeekString).GroupBy("`date`").Find(&peerList)
-+	peerData, err := porDia(&model.Peer{})
- 	if err != nil {
- 		return c.Error(nil, err.Error())
++	atendPorDia := make(map[string]int)
++	for _, a := range d.Acessos {
++		atendPorDia[a.Inicio.Format("2006-01-02")]++
  	}
  
+-	var peerList = make([]lineChartsData, 0)
+-	err = c.Db.Table(&model.Peer{}).Select("count(*) as `value`, date(created_at) as `date`").Where("created_at between ? and ?", startOfWeekString, endOfWeekString).GroupBy("`date`").Find(&peerList)
+-	if err != nil {
++	// conta por dia aqui, e nao com date() no SQL, para funcionar em SQLite, MySQL e PostgreSQL
++	var datas []struct {
++		CreatedAt time.Time `xorm:"'created_at'"`
++	}
++	if err := c.Db.Table(&model.Device{}).Cols("created_at").Where("created_at >= ?", inicio.Format("2006-01-02 15:04:05")).Find(&datas); err != nil {
+ 		return c.Error(nil, err.Error())
+ 	}
+-
 -	var peerData = make(map[string]int)
 -	for _, r := range peerList {
 -		peerData[r.Date] = r.Value
--	}
--
- 	var xDateLine []string
- 	var seriesUser []int
- 	var seriesPeer []int
-@@ -101,10 +120,29 @@ func (c *DashboardController) GetDashboardPieCharts() mvc.Result {
++	novosPorDia := make(map[string]int)
++	for _, n := range datas {
++		novosPorDia[n.CreatedAt.Format("2006-01-02")]++
+ 	}
+ 
+-	var xDateLine []string
+-	var seriesUser []int
+-	var seriesPeer []int
+-	for i := startOfWeek.Day(); i <= endOfWeek.Day(); i++ {
+-		current := carbon.Parse(fmt.Sprintf("%d-%d-%d", startOfWeek.Year(), startOfWeek.Month(), i))
+-		s := current.ToDateString()
+-		xDateLine = append(xDateLine, s)
+-		seriesUser = append(seriesUser, userData[s])
+-		seriesPeer = append(seriesPeer, peerData[s])
++	dias := make([]string, 0, 7)
++	atendimentos := make([]int, 0, 7)
++	novos := make([]int, 0, 7)
++	for i := 0; i < 7; i++ {
++		k := inicio.AddDate(0, 0, i).Format("2006-01-02")
++		dias = append(dias, k)
++		atendimentos = append(atendimentos, atendPorDia[k])
++		novos = append(novos, novosPorDia[k])
+ 	}
+ 
+ 	return c.Success(iris.Map{
+-		"xAxis": xDateLine,
+-		"users": seriesUser,
+-		"peer":  seriesPeer,
++		"xAxis":        dias,
++		"atendimentos": atendimentos,
++		"novos":        novos,
+ 	}, "ok")
+ }
+ 
+@@ -101,10 +119,31 @@ func (c *DashboardController) GetDashboardPieCharts() mvc.Result {
  		Value int    `json:"value"`
  		Name  string `json:"name"`
  	}
@@ -491,6 +542,8 @@ index 3507c2d..b18eda9 100644
 +	for _, p := range ordem {
 +		pieMap = append(pieMap, pieChartsData{Name: p, Value: contagem[p]})
 +	}
++	// do mais usado ao menos usado: o painel mostra os primeiros e junta o resto em "Outros"
++	sort.SliceStable(pieMap, func(i, j int) bool { return pieMap[i].Value > pieMap[j].Value })
  	return c.Success(pieMap, "ok")
  }
 diff --git a/backend/app/controller/admin/mail_logs.go b/backend/app/controller/admin/mail_logs.go
@@ -541,7 +594,7 @@ index 9421604..27b2072 100644
  		q.Desc("auth_token.id")
  		return q
 diff --git a/backend/app/controller/admin/users.go b/backend/app/controller/admin/users.go
-index 541613b..bf3f2cd 100644
+index 541613b..192751f 100644
 --- a/backend/app/controller/admin/users.go
 +++ b/backend/app/controller/admin/users.go
 @@ -49,7 +49,7 @@ func (c *UsersController) HandleList() mvc.Result {
@@ -553,23 +606,33 @@ index 541613b..bf3f2cd 100644
  		}
  		if status != "" {
  			q.Where("status = ?", status)
-@@ -81,6 +81,7 @@ func (c *UsersController) HandleList() mvc.Result {
+@@ -81,6 +81,14 @@ func (c *UsersController) HandleList() mvc.Result {
  			"tfa_secret":       u.TwoFactorAuthSecret,
  			"status":           u.Status,
  			"is_admin":         u.IsAdmin,
 +			"auditor":          u.Auditor,
++			// CadenaTech: FTP das gravacoes (a senha nao sai daqui, so se existe)
++			"ftp_ativo":          u.FtpAtivo,
++			"ftp_servidor":       u.FtpServidor,
++			"ftp_servidor_local": u.FtpServidorLocal,
++			"ftp_usuario":        u.FtpUsuario,
++			"ftp_tem_senha":      u.FtpSenha != "",
++			"ftp_pasta":          u.FtpPasta,
  			"created_at":       u.CreatedAt.Format(config.TimeFormat),
  		})
  	}
-@@ -134,6 +135,7 @@ func (c *UsersController) HandleAdd() mvc.Result {
+@@ -134,6 +142,10 @@ func (c *UsersController) HandleAdd() mvc.Result {
  		LoginVerify:     form.LoginVerify,
  		Status:          form.Status,
  		IsAdmin:         form.IsAdmin,
 +		Auditor:         form.Auditor && !form.IsAdmin,
++	}
++	if msg := ftpDoFormulario(&form, user, ""); msg != "" {
++		return c.Error(nil, msg)
  	}
  
  	// 要绑定2fa
-@@ -187,6 +189,7 @@ func (c *UsersController) HandleEdit() mvc.Result {
+@@ -187,6 +199,7 @@ func (c *UsersController) HandleEdit() mvc.Result {
  		LoginVerify:     form.LoginVerify,
  		Status:          form.Status,
  		IsAdmin:         form.IsAdmin,
@@ -577,12 +640,17 @@ index 541613b..bf3f2cd 100644
  	}
  
  	if p != "" {
-@@ -207,7 +210,7 @@ func (c *UsersController) HandleEdit() mvc.Result {
+@@ -207,7 +220,12 @@ func (c *UsersController) HandleEdit() mvc.Result {
  		newUser.TwoFactorAuthSecret = form.TwoFactorAuthSecret
  	}
  
 -	_, err = c.Db.Where("id = ?", form.Id).MustCols("licensed_devices", "status", "is_admin").Update(newUser)
-+	_, err = c.Db.Where("id = ?", form.Id).MustCols("licensed_devices", "status", "is_admin", "auditor").Update(newUser)
++	if msg := ftpDoFormulario(&form, newUser, user.FtpSenha); msg != "" {
++		return c.Error(nil, msg)
++	}
++
++	_, err = c.Db.Where("id = ?", form.Id).MustCols("licensed_devices", "status", "is_admin", "auditor",
++		"ftp_ativo", "ftp_servidor", "ftp_servidor_local", "ftp_usuario", "ftp_senha", "ftp_pasta").Update(newUser)
  	if err != nil {
  		return c.Error(nil, err.Error())
  	}
@@ -849,19 +917,21 @@ index d3e61d8..4778221 100644
  		},
  	}
 diff --git a/backend/app/controller/api/audit.go b/backend/app/controller/api/audit.go
-index 70d3fe1..01eb1ad 100644
+index 70d3fe1..00f6cb7 100644
 --- a/backend/app/controller/api/audit.go
 +++ b/backend/app/controller/api/audit.go
-@@ -3,6 +3,8 @@ package api
+@@ -2,7 +2,10 @@ package api
+ 
  import (
  	"io"
++	"rustdesk-api-server-pro/app/cadenabi"
  	"rustdesk-api-server-pro/app/model"
 +	"rustdesk-api-server-pro/app/webhook"
 +	"strings"
  	"time"
  
  	"github.com/kataras/iris/v12"
-@@ -64,9 +66,29 @@ func (c *AuditController) PostAuditConn() mvc.Result {
+@@ -64,9 +67,29 @@ func (c *AuditController) PostAuditConn() mvc.Result {
  			})
  		}
  		if action == "close" {
@@ -893,17 +963,24 @@ index 70d3fe1..01eb1ad 100644
  		}
  		return mvc.Response{}
  	}
-@@ -76,11 +98,30 @@ func (c *AuditController) PostAuditConn() mvc.Result {
+@@ -76,11 +99,37 @@ func (c *AuditController) PostAuditConn() mvc.Result {
  		t := gjson.GetBytes(body, "type").Int()
  		_type := int(t)
  		peer := peerResult.String()
 -		c.Db.Where("conn_id = ?", connId).Update(&model.Audit{
 +		aberta := &model.Audit{}
 +		achou, _ := c.Db.Where("conn_id = ? and rustdesk_id = ? and (closed_at IS NULL or closed_at < ?)", connId, rustdeskId, "1971-01-01").Desc("id").Get(aberta)
++		// CadenaTech: grava a conta da API do tecnico no acesso, para o B.I. (app/cadenabi)
++		inicio := time.Now()
++		if achou && aberta.CreatedAt.Year() > 1970 {
++			inicio = aberta.CreatedAt
++		}
++		conta := cadenabi.ContaDoTecnico(c.Db, gjson.Get(peer, "0").String(), gjson.Get(peer, "1").String(), inicio)
 +		c.Db.Where("conn_id = ? and rustdesk_id = ? and (closed_at IS NULL or closed_at < ?)", connId, rustdeskId, "1971-01-01").Update(&model.Audit{
  			SessionId: sessionId,
  			Type:      _type,
  			Peer:      peer,
++			UserId:    conta,
  		})
 +		// CadenaTech: webhook (N8N/WhatsApp). O "peer" chega uma vez, quando o tecnico ja entrou; se repetir para a
 +		// mesma conexao (mesmo tecnico), nao notifica de novo
@@ -925,7 +1002,7 @@ index 70d3fe1..01eb1ad 100644
  	}
  
  	return mvc.Response{}
-@@ -113,14 +154,59 @@ func (c *AuditController) PostAuditFile() mvc.Result {
+@@ -113,14 +162,59 @@ func (c *AuditController) PostAuditFile() mvc.Result {
  		Uuid:       gjson.GetBytes(body, "type").String(),
  	})
  
@@ -1247,11 +1324,14 @@ index 1f6a795..c78c4a7 100644
  	}
  	return mvc.Response{
 diff --git a/backend/app/controller/api/user.go b/backend/app/controller/api/user.go
-index 8241a1d..248e8fc 100644
+index 8241a1d..c47ec72 100644
 --- a/backend/app/controller/api/user.go
 +++ b/backend/app/controller/api/user.go
-@@ -3,11 +3,9 @@ package api
+@@ -1,13 +1,12 @@
+ package api
+ 
  import (
++	"rustdesk-api-server-pro/app/cadenaftp"
  	"rustdesk-api-server-pro/app/form/api"
  	"rustdesk-api-server-pro/app/model"
 -	"rustdesk-api-server-pro/db"
@@ -1262,7 +1342,35 @@ index 8241a1d..248e8fc 100644
  )
  
  type UserController struct {
-@@ -31,48 +29,14 @@ func (c *UserController) HandleCurrentUser() mvc.Result {
+@@ -16,6 +15,27 @@ type UserController struct {
+ 
+ func (c *UserController) BeforeActivation(b mvc.BeforeActivation) {
+ 	b.Handle("POST", "/currentUser", "HandleCurrentUser")
++	b.Handle("POST", "/cadena/ftp", "HandleCadenaFtp")
++}
++
++// HandleCadenaFtp entrega ao Tecnico logado o envio das gravacoes definido no painel: o do cadastro dele ou, sem
++// ele, o FTP padrao (app/cadenaftp). gerenciado = falso: o painel nao define nada e a tela local fica livre
++func (c *UserController) HandleCadenaFtp() mvc.Result {
++	f, origem := cadenaftp.DoUsuario(c.Db, c.GetUser())
++	if origem == "" {
++		return mvc.Response{Object: iris.Map{"gerenciado": false}}
++	}
++	return mvc.Response{
++		Object: iris.Map{
++			"gerenciado":     true,
++			"origem":         origem,
++			"servidor":       f.Servidor,
++			"servidor_local": f.ServidorLocal,
++			"usuario":        f.Usuario,
++			"senha":          f.Senha,
++			"pasta":          f.Pasta,
++		},
++	}
+ }
+ 
+ func (c *UserController) HandleCurrentUser() mvc.Result {
+@@ -31,48 +51,14 @@ func (c *UserController) HandleCurrentUser() mvc.Result {
  	}
  }
  
@@ -1365,7 +1473,7 @@ index a891945..784461b 100644
  	s.Start()
  }
 diff --git a/backend/app/middleware/auth.go b/backend/app/middleware/auth.go
-index a669db8..4197032 100644
+index a669db8..5bf33b0 100644
 --- a/backend/app/middleware/auth.go
 +++ b/backend/app/middleware/auth.go
 @@ -4,6 +4,7 @@ import (
@@ -1395,7 +1503,7 @@ index a669db8..4197032 100644
 +	if metodo != "GET" {
 +		return false
 +	}
-+	for _, p := range []string{"/admin/userinfo", "/admin/dashboard/", "/admin/audit/", "/admin/alarms/", "/admin/console/", "/admin/connections/active"} {
++	for _, p := range []string{"/admin/userinfo", "/admin/dashboard/", "/admin/audit/", "/admin/alarms/", "/admin/console/", "/admin/connections/active", "/admin/bi/"} {
 +		if rota == strings.TrimSuffix(p, "/") || strings.HasPrefix(rota, p) {
 +			return true
 +		}
@@ -1480,10 +1588,10 @@ index aaaeee0..eff8b95 100644
  	CreatedAt  time.Time `xorm:"'created_at' datetime created"`
  	UpdatedAt  time.Time `xorm:"'updated_at' datetime updated"`
 diff --git a/backend/app/model/device.go b/backend/app/model/device.go
-index 46ad855..1fb3063 100644
+index 46ad855..998a91e 100644
 --- a/backend/app/model/device.go
 +++ b/backend/app/model/device.go
-@@ -12,8 +12,16 @@ type Device struct {
+@@ -12,8 +12,18 @@ type Device struct {
  	Username   string    `xorm:"'username' varchar(255)"`
  	Uuid       string    `xorm:"'uuid' varchar(255)"`
  	Version    string    `xorm:"'version' varchar(255)"`
@@ -1498,6 +1606,8 @@ index 46ad855..1fb3063 100644
 +	// do computador no Tecnico
 +	Telefone string `xorm:"'telefone' varchar(30) default ''"`
 +	Sistema  string `xorm:"'sistema' varchar(100) default ''"`
++	// CadenaTech: computador interno (da propria equipe ou de teste): os acessos a ele ficam fora do B.I.
++	Interno    bool      `xorm:"'interno' bool default false"`
  	CreatedAt  time.Time `xorm:"'created_at' datetime created"`
  	UpdatedAt  time.Time `xorm:"'updated_at' datetime updated"`
  }
@@ -1533,10 +1643,10 @@ index 1b94d8a..c73236b 100644
  	UpdatedAt        time.Time `xorm:"'updated_at' datetime updated"`
  }
 diff --git a/backend/app/model/user.go b/backend/app/model/user.go
-index 536b4c4..ce0176e 100644
+index 536b4c4..e387aa0 100644
 --- a/backend/app/model/user.go
 +++ b/backend/app/model/user.go
-@@ -19,7 +19,9 @@ type User struct {
+@@ -19,7 +19,17 @@ type User struct {
  	Note                string    `xorm:"'note' varchar(255)"`
  	LicensedDevices     int       `xorm:"'licensed_devices' int"`
  	Status              int       `xorm:"'status' tinyint"` // 0=disabled,1=normal,-1=unverified
@@ -1544,6 +1654,14 @@ index 536b4c4..ce0176e 100644
 +	IsAdmin             bool      `xorm:"'is_admin' bool"`
 +	// CadenaTech: auditor entra no painel so para ver (inicio, auditoria, gravacoes e acessos agora)
 +	Auditor bool `xorm:"'auditor' bool default false"`
++	// CadenaTech: envio das gravacoes por FTP, definido no painel e entregue ao Tecnico (api/user.go, /api/cadena/ftp).
++	// Com FtpAtivo, o Tecnico usa estes dados e trava a tela local; a senha nunca volta para o painel
++	FtpAtivo         bool   `xorm:"'ftp_ativo' bool default false"`
++	FtpServidor      string `xorm:"'ftp_servidor' varchar(255)"`
++	FtpServidorLocal string `xorm:"'ftp_servidor_local' varchar(255)"`
++	FtpUsuario       string `xorm:"'ftp_usuario' varchar(100)"`
++	FtpSenha         string `xorm:"'ftp_senha' varchar(255)"`
++	FtpPasta         string `xorm:"'ftp_pasta' varchar(255)"`
  	CreatedAt           time.Time `xorm:"'created_at' datetime created"`
  	UpdatedAt           time.Time `xorm:"'updated_at' datetime updated"`
  }
@@ -3087,10 +3205,10 @@ index 0000000..d0f2ed3
 +	delete(tentativasLogin, chave)
 +}
 diff --git a/soybean-admin/src/locales/langs/en-us.ts b/soybean-admin/src/locales/langs/en-us.ts
-index 5d659c3..943d792 100644
+index 5d659c3..2decce0 100644
 --- a/soybean-admin/src/locales/langs/en-us.ts
 +++ b/soybean-admin/src/locales/langs/en-us.ts
-@@ -166,7 +166,11 @@ const local: App.I18n.Schema = {
+@@ -166,7 +166,12 @@ const local: App.I18n.Schema = {
      system_mail: 'Mail Managment',
      audit_baselogs: 'Base Logs',
      audit_filetransferlogs: 'File Transfer Logs',
@@ -3099,15 +3217,16 @@ index 5d659c3..943d792 100644
 +    audit_console: 'Console actions',
 +    devices: 'Devices',
 +    connections: 'Active connections',
-+    catalogs: 'Companies'
++    catalogs: 'Companies',
++    bi: 'Service BI'
    },
    page: {
      login: {
 diff --git a/soybean-admin/src/router/elegant/imports.ts b/soybean-admin/src/router/elegant/imports.ts
-index 18550e7..2e63b5f 100644
+index 18550e7..cbbc521 100644
 --- a/soybean-admin/src/router/elegant/imports.ts
 +++ b/soybean-admin/src/router/elegant/imports.ts
-@@ -20,8 +20,12 @@ export const views: Record<LastLevelRouteKey, RouteComponent | (() => Promise<Ro
+@@ -20,8 +20,13 @@ export const views: Record<LastLevelRouteKey, RouteComponent | (() => Promise<Ro
    500: () => import("@/views/_builtin/500/index.vue"),
    "iframe-page": () => import("@/views/_builtin/iframe-page/[url].vue"),
    login: () => import("@/views/_builtin/login/index.vue"),
@@ -3115,13 +3234,14 @@ index 18550e7..2e63b5f 100644
    audit_baselogs: () => import("@/views/audit/baseLogs/index.vue"),
 +  audit_console: () => import("@/views/audit/console/index.vue"),
    audit_filetransferlogs: () => import("@/views/audit/fileTransferLogs/index.vue"),
++  bi: () => import("@/views/bi/index.vue"),
 +  catalogs: () => import("@/views/catalogs/index.vue"),
 +  connections: () => import("@/views/connections/index.vue"),
    devices: () => import("@/views/devices/index.vue"),
    home: () => import("@/views/home/index.vue"),
    system_mail_logs: () => import("@/views/system/mail_logs/index.vue"),
 diff --git a/soybean-admin/src/router/elegant/routes.ts b/soybean-admin/src/router/elegant/routes.ts
-index d96117d..eae1beb 100644
+index d96117d..f4d3415 100644
 --- a/soybean-admin/src/router/elegant/routes.ts
 +++ b/soybean-admin/src/router/elegant/routes.ts
 @@ -50,6 +50,16 @@ export const generatedRoutes: GeneratedRoute[] = [
@@ -3158,10 +3278,21 @@ index d96117d..eae1beb 100644
        {
          name: 'audit_filetransferlogs',
          path: '/audit/filetransferlogs',
-@@ -72,6 +92,29 @@ export const generatedRoutes: GeneratedRoute[] = [
+@@ -72,6 +92,40 @@ export const generatedRoutes: GeneratedRoute[] = [
        }
      ]
    },
++  {
++    name: 'bi',
++    path: '/bi',
++    component: 'layout.base$view.bi',
++    meta: {
++      title: 'bi',
++      i18nKey: 'route.bi',
++      icon: 'mdi:chart-box-outline',
++      order: 1.5
++    }
++  },
 +  {
 +    name: 'catalogs',
 +    path: '/catalogs',
@@ -3188,7 +3319,7 @@ index d96117d..eae1beb 100644
    {
      name: 'devices',
      path: '/devices',
-@@ -80,7 +123,8 @@ export const generatedRoutes: GeneratedRoute[] = [
+@@ -80,7 +134,8 @@ export const generatedRoutes: GeneratedRoute[] = [
        title: 'devices',
        i18nKey: 'route.devices',
        icon: 'mdi:desktop-classic',
@@ -3198,7 +3329,7 @@ index d96117d..eae1beb 100644
      }
    },
    {
-@@ -127,7 +171,8 @@ export const generatedRoutes: GeneratedRoute[] = [
+@@ -127,7 +182,8 @@ export const generatedRoutes: GeneratedRoute[] = [
        title: 'system',
        i18nKey: 'route.system',
        icon: 'hugeicons:system-update-01',
@@ -3208,7 +3339,7 @@ index d96117d..eae1beb 100644
      },
      children: [
        {
-@@ -170,7 +215,8 @@ export const generatedRoutes: GeneratedRoute[] = [
+@@ -170,7 +226,8 @@ export const generatedRoutes: GeneratedRoute[] = [
        title: 'user',
        icon: 'majesticons:users-line',
        i18nKey: 'route.user',
@@ -3219,10 +3350,10 @@ index d96117d..eae1beb 100644
      children: [
        {
 diff --git a/soybean-admin/src/router/elegant/transform.ts b/soybean-admin/src/router/elegant/transform.ts
-index 0bf5641..a1e1926 100644
+index 0bf5641..5665949 100644
 --- a/soybean-admin/src/router/elegant/transform.ts
 +++ b/soybean-admin/src/router/elegant/transform.ts
-@@ -167,8 +167,12 @@ const routeMap: RouteMap = {
+@@ -167,8 +167,13 @@ const routeMap: RouteMap = {
    "404": "/404",
    "500": "/500",
    "audit": "/audit",
@@ -3230,6 +3361,7 @@ index 0bf5641..a1e1926 100644
    "audit_baselogs": "/audit/baselogs",
 +  "audit_console": "/audit/console",
    "audit_filetransferlogs": "/audit/filetransferlogs",
++  "bi": "/bi",
 +  "catalogs": "/catalogs",
 +  "connections": "/connections",
    "devices": "/devices",
@@ -3237,10 +3369,10 @@ index 0bf5641..a1e1926 100644
    "iframe-page": "/iframe-page/:url",
 diff --git a/soybean-admin/src/service/api/cadena.ts b/soybean-admin/src/service/api/cadena.ts
 new file mode 100644
-index 0000000..ca416db
+index 0000000..9f599fd
 --- /dev/null
 +++ b/soybean-admin/src/service/api/cadena.ts
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,248 @@
 +// CadenaTech: empresas, edicao dos dispositivos e acessos em andamento
 +// (backend: app/controller/admin/cadena.go e devices.go)
 +import { request } from '../request';
@@ -3266,6 +3398,8 @@ index 0000000..ca416db
 +  observacao: string;
 +  telefone: string;
 +  sistema: string;
++  /** computador da equipe ou de teste: fora do B.I. */
++  interno?: boolean;
 +}
 +
 +export interface CadenaConexao {
@@ -3303,6 +3437,102 @@ index 0000000..ca416db
 +
 +export function excluirEmpresa(id: number) {
 +  return request({ url: '/companies/delete', method: 'post', data: { id } });
++}
++
++/** FTP padrao das gravacoes: vale para todo usuario sem configuracao propria (backend: app/cadenaftp) */
++export interface CadenaFtp {
++  ativo: boolean;
++  servidor: string;
++  servidor_local: string;
++  usuario: string;
++  senha?: string;
++  pasta: string;
++}
++
++// ---- B.I. dos atendimentos (backend: app/controller/admin/cadena_bi.go e app/cadenabi)
++
++export interface CadenaBiFiltro {
++  inicio?: string;
++  fim?: string;
++  tecnico?: string;
++  empresa?: string;
++  busca?: string;
++}
++
++export interface CadenaBiLinha {
++  chave: string;
++  nome: string;
++  sem_conta: boolean;
++  acessos: number;
++  clientes: number;
++  segundos: number;
++  horas: number;
++  media_seg: number;
++  mediana_seg: number;
++  curtos: number;
++  abertos: number;
++  transferencias: number;
++  gravacoes: number;
++  dias_ativos: number;
++  primeiro: string;
++  ultimo: string;
++}
++
++export interface CadenaBiResumo {
++  inicio: string;
++  fim: string;
++  total: CadenaBiLinha;
++  tecnicos_ativos: number;
++  sem_conexao: number;
++  gravacoes_bytes: number;
++  tecnicos: CadenaBiLinha[];
++  clientes: CadenaBiLinha[];
++  empresas: CadenaBiLinha[];
++  dias: { dia: string; acessos: number; horas: number }[];
++  /** [segunda..domingo][0..23] */
++  mapa: number[][];
++  tipos: { controle: number; arquivos: number; outros: number };
++  opcoes: { tecnicos: { valor: string; nome: string }[]; empresas: { valor: string; nome: string }[] };
++}
++
++export interface CadenaBiAcesso {
++  id: number;
++  inicio: string;
++  fim: string;
++  aberto: boolean;
++  segundos: number;
++  tecnico: string;
++  tecnico_chave: string;
++  sem_conta: boolean;
++  tecnico_pc: string;
++  cliente: string;
++  cliente_nome: string;
++  cliente_usuario: string;
++  empresa: string;
++  tipo: number;
++  ip: string;
++  nota: string;
++  transferencias: number;
++  gravacoes: { nome: string; tela: string; tamanho: number; url: string }[];
++}
++
++export function fetchBiResumo(params: CadenaBiFiltro) {
++  return request<CadenaBiResumo>({ url: '/bi/resumo', params });
++}
++
++export function fetchBiAcessos(params: CadenaBiFiltro & { current: number; size: number }) {
++  return request<{ total: number; records: CadenaBiAcesso[]; current: number; size: number }>({
++    url: '/bi/acessos',
++    params
++  });
++}
++
++export function fetchFtpPadrao() {
++  return request<{ config: CadenaFtp; tem_senha: boolean }>({ url: '/ftp/padrao' });
++}
++
++export function salvarFtpPadrao(data: CadenaFtp) {
++  return request({ url: '/ftp/padrao/save', method: 'post', data });
 +}
 +
 +export function editarDispositivo(data: CadenaDispositivoEdicao) {
@@ -3347,11 +3577,55 @@ index 0000000..ca416db
 +    params
 +  });
 +}
++
++// CadenaTech: tela Inicio (GET /admin/dashboard/resumo?dias=7|30). Atendimento segue a regra do B.I.
++export interface CadenaInicioContagem {
++  atendimentos: number;
++  tecnicos: number;
++  clientes: number;
++  horas: number;
++}
++export interface CadenaInicioResumo {
++  gerado: string;
++  dias: number;
++  agora: {
++    online: number;
++    computadores: number;
++    em_andamento: { tecnico: string; cliente: string; minutos: number }[];
++    tecnicos_conectados: string[];
++  };
++  hoje: CadenaInicioContagem;
++  semana_passada_ate_agora: CadenaInicioContagem;
++  semana_passada_dia_todo: CadenaInicioContagem;
++  periodo: CadenaInicioContagem;
++  serie: { dia: string; atendimentos: number; horas: number; tecnicos: number; novos: number }[];
++  tecnicos: { chave: string; nome: string; sem_conta: boolean; atendimentos: number; clientes: number; horas: number }[];
++  clientes: { id: string; nome: string; empresa: string; atendimentos: number; horas: number; tecnicos: number }[];
++  mapa: number[][];
++  versoes: { versao: string; computadores: number; online: number; ultima: boolean }[];
++  ultima_versao: string;
++  ultimos: {
++    id: number;
++    inicio: string;
++    aberto: boolean;
++    segundos: number;
++    tecnico: string;
++    cliente: string;
++    cliente_nome: string;
++    empresa: string;
++    tipo: string;
++    gravacao: string;
++  }[];
++}
++
++export function fetchInicioResumo(dias: number) {
++  return request<CadenaInicioResumo>({ url: '/dashboard/resumo', params: { dias } });
++}
 diff --git a/soybean-admin/src/typings/elegant-router.d.ts b/soybean-admin/src/typings/elegant-router.d.ts
-index 804b505..4b7ae4d 100644
+index 804b505..faa8b11 100644
 --- a/soybean-admin/src/typings/elegant-router.d.ts
 +++ b/soybean-admin/src/typings/elegant-router.d.ts
-@@ -21,8 +21,12 @@ declare module "@elegant-router/types" {
+@@ -21,8 +21,13 @@ declare module "@elegant-router/types" {
      "404": "/404";
      "500": "/500";
      "audit": "/audit";
@@ -3359,21 +3633,23 @@ index 804b505..4b7ae4d 100644
      "audit_baselogs": "/audit/baselogs";
 +    "audit_console": "/audit/console";
      "audit_filetransferlogs": "/audit/filetransferlogs";
++    "bi": "/bi";
 +    "catalogs": "/catalogs";
 +    "connections": "/connections";
      "devices": "/devices";
      "home": "/home";
      "iframe-page": "/iframe-page/:url";
-@@ -69,6 +73,8 @@ declare module "@elegant-router/types" {
+@@ -69,6 +74,9 @@ declare module "@elegant-router/types" {
      | "404"
      | "500"
      | "audit"
++    | "bi"
 +    | "catalogs"
 +    | "connections"
      | "devices"
      | "home"
      | "iframe-page"
-@@ -96,8 +102,12 @@ declare module "@elegant-router/types" {
+@@ -96,8 +104,13 @@ declare module "@elegant-router/types" {
      | "500"
      | "iframe-page"
      | "login"
@@ -3381,6 +3657,7 @@ index 804b505..4b7ae4d 100644
      | "audit_baselogs"
 +    | "audit_console"
      | "audit_filetransferlogs"
++    | "bi"
 +    | "catalogs"
 +    | "connections"
      | "devices"
@@ -3923,7 +4200,7 @@ index 5cfa31e..436fb71 100644
  </template>
  
 diff --git a/soybean-admin/src/typings/api.d.ts b/soybean-admin/src/typings/api.d.ts
-index 1513bc1..d2baf15 100644
+index 1513bc1..e6f638c 100644
 --- a/soybean-admin/src/typings/api.d.ts
 +++ b/soybean-admin/src/typings/api.d.ts
 @@ -36,6 +36,8 @@ declare namespace Api {
@@ -3935,7 +4212,19 @@ index 1513bc1..d2baf15 100644
      }
    }
  
-@@ -94,6 +96,8 @@ declare namespace Api {
+@@ -72,8 +74,9 @@ declare namespace Api {
+ 
+     interface LineChart {
+       xAxis: string[];
+-      users: number[];
+-      peer: number[];
++      /** CadenaTech: atendimentos por dia (regra do B.I.) e computadores novos por dia */
++      atendimentos: number[];
++      novos: number[];
+     }
+ 
+     interface PieChart {
+@@ -94,8 +97,18 @@ declare namespace Api {
        note: string;
        status: number;
        is_admin: boolean;
@@ -3943,8 +4232,18 @@ index 1513bc1..d2baf15 100644
 +      auditor?: boolean;
        admin_status: number;
        tfa_code: string;
++      /** CadenaTech: envio das gravacoes por FTP (a senha so vai, nunca volta: ftp_tem_senha) */
++      ftp_ativo?: boolean;
++      ftp_servidor?: string;
++      ftp_servidor_local?: string;
++      ftp_usuario?: string;
++      ftp_senha?: string;
++      ftp_tem_senha?: boolean;
++      ftp_pasta?: string;
      }>;
-@@ -126,14 +130,30 @@ declare namespace Api {
+     type UserList = Common.PaginatingQueryRecord<User>;
+ 
+@@ -126,14 +139,32 @@ declare namespace Api {
        os: string;
        memory: string;
        created_at: string;
@@ -3955,6 +4254,8 @@ index 1513bc1..d2baf15 100644
 +      observacao: string;
 +      telefone: string;
 +      sistema: string;
++      /** CadenaTech: computador da equipe ou de teste, fora do B.I. */
++      interno?: boolean;
      }>;
      type DevicesList = Common.PaginatingQueryRecord<Device>;
      type DeviceSearchParams = CommonType.RecordNullable<
@@ -3976,7 +4277,7 @@ index 1513bc1..d2baf15 100644
      type AuditLog = Common.CommonRecord<{
        username: string;
        conn_id: string;
-@@ -142,7 +162,10 @@ declare namespace Api {
+@@ -142,7 +173,10 @@ declare namespace Api {
        session_id: string;
        uuid: string;
        type: number;
@@ -4511,14 +4812,21 @@ index 3b2579d..0f0e385 100644
 +	TfaCode string `json:"tfaCode"`
  }
 diff --git a/backend/app/form/admin/user_form.go b/backend/app/form/admin/user_form.go
-index 3fab2bb..a905f9e 100644
+index 3fab2bb..7c9e44d 100644
 --- a/backend/app/form/admin/user_form.go
 +++ b/backend/app/form/admin/user_form.go
-@@ -13,4 +13,5 @@ type UserForm struct {
+@@ -13,4 +13,12 @@ type UserForm struct {
  	LicensedDevices     int    `json:"licensed_devices"`
  	Status              int    `json:"status"`
  	IsAdmin             bool   `json:"is_admin"`
 +	Auditor             bool   `json:"auditor"` // CadenaTech: so ve a auditoria no painel
++	// CadenaTech: envio das gravacoes por FTP. Senha em branco na edicao mantem a atual
++	FtpAtivo         bool   `json:"ftp_ativo"`
++	FtpServidor      string `json:"ftp_servidor"`
++	FtpServidorLocal string `json:"ftp_servidor_local"`
++	FtpUsuario       string `json:"ftp_usuario"`
++	FtpSenha         string `json:"ftp_senha"`
++	FtpPasta         string `json:"ftp_pasta"`
  }
 diff --git a/backend/app/model/console_audit.go b/backend/app/model/console_audit.go
 new file mode 100644
@@ -4551,10 +4859,10 @@ index 0000000..6de1d32
 +}
 diff --git a/backend/app/acoes/acoes.go b/backend/app/acoes/acoes.go
 new file mode 100644
-index 0000000..d563b03
+index 0000000..22ca6aa
 --- /dev/null
 +++ b/backend/app/acoes/acoes.go
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,118 @@
 +package acoes
 +
 +// CadenaTech: registro das acoes do painel (tabela console_audit). Gravado pelo middleware de todas as chamadas do
@@ -4575,6 +4883,7 @@ index 0000000..d563b03
 +var nomes = map[string]string{
 +	"/admin/users/add":              "Criou usuário",
 +	"/admin/users/edit":             "Editou usuário",
++	"/admin/ftp/padrao/save":        "Alterou o FTP padrão das gravações",
 +	"/admin/users/delete":           "Excluiu usuário",
 +	"/admin/users/totp":             "Gerou chave 2FA",
 +	"/admin/companies/save":         "Salvou empresa",
@@ -5072,10 +5381,10 @@ index 0000000..ae64fba
 +  </NCard>
 +</template>
 diff --git a/soybean-admin/src/views/user/list/components/edit.vue b/soybean-admin/src/views/user/list/components/edit.vue
-index 580271e..4964d77 100644
+index 580271e..407c2e3 100644
 --- a/soybean-admin/src/views/user/list/components/edit.vue
 +++ b/soybean-admin/src/views/user/list/components/edit.vue
-@@ -50,6 +50,7 @@ type Model = Pick<
+@@ -50,9 +50,17 @@ type Model = Pick<
    | 'tfa_secret'
    | 'note'
    | 'is_admin'
@@ -5083,15 +5392,50 @@ index 580271e..4964d77 100644
    | 'admin_status'
    | 'status'
    | 'tfa_code'
-@@ -70,6 +71,7 @@ function createDefaultModel(): Model {
++  | 'ftp_ativo'
++  | 'ftp_servidor'
++  | 'ftp_servidor_local'
++  | 'ftp_usuario'
++  | 'ftp_senha'
++  | 'ftp_tem_senha'
++  | 'ftp_pasta'
+ >;
+ 
+ const model: Model = reactive(createDefaultModel());
+@@ -70,11 +78,22 @@ function createDefaultModel(): Model {
      note: '',
      status: 1,
      is_admin: false,
 +    auditor: false,
      admin_status: 0,
-     tfa_code: ''
+-    tfa_code: ''
++    tfa_code: '',
++    ftp_ativo: false,
++    ftp_servidor: '',
++    ftp_servidor_local: '',
++    ftp_usuario: '',
++    ftp_senha: '',
++    ftp_tem_senha: false,
++    ftp_pasta: '/gravacoes'
    };
-@@ -188,6 +190,13 @@ watch(visible, () => {
+ }
+ 
++// CadenaTech: o FTP das gravacoes so vale para quem usa o Tecnico (o auditor so entra no painel)
++const mostrarFtp = computed(() => !model.auditor);
++
+ type RuleKey = Extract<
+   keyof Model,
+   'username' | 'password' | 'name' | 'email' | 'login_verify' | 'tfa_secret' | 'tfa_code' | 'status'
+@@ -121,6 +140,8 @@ function handleInitModel() {
+ 
+   if (props.operateType === 'edit' && props.rowData) {
+     Object.assign(model, props.rowData);
++    model.ftp_senha = '';
++    if (!model.ftp_pasta) model.ftp_pasta = '/gravacoes';
+     rules.password.required = false;
+   }
+ }
+@@ -188,6 +209,13 @@ watch(visible, () => {
          <NFormItem :label="$t('dataMap.user.licensed_devices')" path="licensed_devices">
            <NInputNumber v-model:value="model.licensed_devices" />
          </NFormItem>
@@ -5105,11 +5449,78 @@ index 580271e..4964d77 100644
          <NFormItem
            v-if="!(operateType === 'edit' && model.is_admin)"
            :label="$t('dataMap.user.is_admin')"
+@@ -226,6 +254,47 @@ watch(visible, () => {
+         <NFormItem v-if="!(operateType === 'edit' && model.is_admin)" :label="$t('dataMap.user.status')" path="status">
+           <NSelect v-model:value="model.status" :options="translateOptions(UserStatusOptions)" />
+         </NFormItem>
++        <!-- CadenaTech: envio das gravacoes por FTP. O Tecnico busca estes dados ao entrar na conta e trava a tela dele -->
++        <template v-if="mostrarFtp">
++          <NDivider title-placement="left">Envio das gravações (FTP)</NDivider>
++          <NFormItem label="Configuração própria para este usuário" path="ftp_ativo">
++            <NSwitch v-model:value="model.ftp_ativo">
++              <template #checked>{{ $t('common.yesOrNo.yes') }}</template>
++              <template #unchecked>{{ $t('common.yesOrNo.no') }}</template>
++            </NSwitch>
++          </NFormItem>
++          <NText v-if="!model.ftp_ativo" depth="3" class="mb-16px block text-12px">
++            Desligado: usa o FTP padrão (botão "FTP padrão" na lista de usuários). Sem padrão ligado, o técnico
++            configura o FTP no próprio programa (Configurações &gt; Geral).
++          </NText>
++          <template v-else>
++            <NText depth="3" class="mb-16px block text-12px">
++              Ligado: este usuário usa os dados abaixo no lugar do FTP padrão. O programa do técnico recebe os dados ao
++              entrar na conta (e a cada 10 minutos) e não deixa mudar o FTP por lá.
++            </NText>
++            <NFormItem label="Endereço externo" path="ftp_servidor">
++              <NInput v-model:value="model.ftp_servidor" placeholder="ftp.exemplo.com.br:21" />
++            </NFormItem>
++            <NFormItem label="Endereço na rede local (opcional)" path="ftp_servidor_local">
++              <NInput v-model:value="model.ftp_servidor_local" placeholder="192.168.0.10:21 (tentado primeiro)" />
++            </NFormItem>
++            <NFormItem label="Usuário do FTP" path="ftp_usuario">
++              <NInput v-model:value="model.ftp_usuario" :input-props="{ autocomplete: 'off' }" />
++            </NFormItem>
++            <NFormItem label="Senha do FTP" path="ftp_senha">
++              <NInput
++                v-model:value="model.ftp_senha"
++                type="password"
++                show-password-on="click"
++                :input-props="{ autocomplete: 'new-password' }"
++                :placeholder="model.ftp_tem_senha ? 'Deixe em branco para manter a atual' : 'Senha do FTP'"
++              />
++            </NFormItem>
++            <NFormItem label="Pasta no servidor" path="ftp_pasta">
++              <NInput v-model:value="model.ftp_pasta" placeholder="/gravacoes" />
++            </NFormItem>
++          </template>
++        </template>
+       </NForm>
+       <template #footer>
+         <NSpace :size="16">
 diff --git a/soybean-admin/src/views/user/list/index.vue b/soybean-admin/src/views/user/list/index.vue
-index fb43776..2f17031 100644
+index fb43776..a0ca937 100644
 --- a/soybean-admin/src/views/user/list/index.vue
 +++ b/soybean-admin/src/views/user/list/index.vue
-@@ -127,6 +127,14 @@ const {
+@@ -1,4 +1,5 @@
+ <script setup lang="tsx">
++import { ref } from 'vue';
+ import { NButton, NPopconfirm, NSpace, NTag } from 'naive-ui';
+ import { delUser, fetchUserList } from '@/service/api/user_management';
+ import { $t } from '@/locales';
+@@ -7,8 +8,12 @@ import { useTable, useTableOperate } from '@/hooks/common/table';
+ import { UserLoginVerifyOptions, UserStatusOptions } from '@/constants/business';
+ import UserEdit from './components/edit.vue';
+ import UserSearch from './components/search.vue';
++import UserFtpPadrao from './components/ftp-padrao.vue';
+ const appStore = useAppStore();
+ 
++// CadenaTech: FTP padrao das gravacoes (vale para quem nao tem configuracao propria)
++const ftpPadraoVisivel = ref(false);
++
+ const tagTypes: any = {
+   '0': '',
+   '-1': 'error',
+@@ -127,9 +132,33 @@ const {
              </NTag>
            );
          }
@@ -5124,6 +5535,46 @@ index fb43776..2f17031 100644
          return <NTag bordered={false}>{$t('common.yesOrNo.no')}</NTag>;
        }
      },
++    {
++      // CadenaTech: de onde vem o FTP das gravacoes do tecnico
++      key: 'ftp_ativo',
++      title: 'FTP',
++      align: 'center',
++      render: row => {
++        if (row.auditor) return '';
++        return row.ftp_ativo ? (
++          <NTag bordered={false} type={'warning'}>
++            Próprio
++          </NTag>
++        ) : (
++          <NTag bordered={false}>Padrão</NTag>
++        );
++      }
++    },
+     {
+       key: 'created_at',
+       title: $t('dataMap.user.created_at'),
+@@ -204,6 +233,12 @@ function handleEditTable(row: Api.UserManagement.User) {
+     <UserSearch v-model:model="searchParams" @reset="resetSearchParams" @search="getDataByPage" />
+     <NCard :title="$t('route.user_list')" :bordered="false" size="small" class="sm:flex-1-hidden card-wrapper">
+       <template #header-extra>
++        <NButton size="small" ghost type="primary" class="mr-12px" @click="ftpPadraoVisivel = true">
++          <template #icon>
++            <icon-mdi-folder-upload-outline class="text-icon" />
++          </template>
++          FTP padrão
++        </NButton>
+         <TableHeaderOperation
+           v-model:columns="columnChecks"
+           :disabled-delete="checkedRowKeys.length === 0"
+@@ -232,6 +267,7 @@ function handleEditTable(row: Api.UserManagement.User) {
+         :row-data="editingData"
+         @submitted="getDataByPage"
+       />
++      <UserFtpPadrao v-model:visible="ftpPadraoVisivel" />
+     </NCard>
+   </div>
+ </template>
 diff --git a/backend/app/model/webhook_envio.go b/backend/app/model/webhook_envio.go
 new file mode 100644
 index 0000000..38fc4b8
@@ -5616,7 +6067,7 @@ index 0000000..4eeb6a6
 +	return "empresa"
 +}
 diff --git a/backend/app/controller/admin/devices.go b/backend/app/controller/admin/devices.go
-index b8c5dbf..b9862f7 100644
+index b8c5dbf..a84c155 100644
 --- a/backend/app/controller/admin/devices.go
 +++ b/backend/app/controller/admin/devices.go
 @@ -1,6 +1,9 @@
@@ -5695,7 +6146,7 @@ index b8c5dbf..b9862f7 100644
  		list = append(list, iris.Map{
  			"id":          a.Id,
  			"rustdesk_id": a.RustdeskId,
-@@ -59,6 +86,12 @@ func (c *DevicesController) HandleList() mvc.Result {
+@@ -59,6 +86,13 @@ func (c *DevicesController) HandleList() mvc.Result {
  			"version":     a.Version,
  			"os":          a.Os,
  			"memory":      a.Memory,
@@ -5705,10 +6156,11 @@ index b8c5dbf..b9862f7 100644
 +			"observacao":  a.Observacao,
 +			"telefone":    a.Telefone,
 +			"sistema":     a.Sistema,
++			"interno":     a.Interno, // CadenaTech: fora do B.I.
  			"created_at":  a.CreatedAt.Format(config.TimeFormat),
  		})
  	}
-@@ -69,3 +102,74 @@ func (c *DevicesController) HandleList() mvc.Result {
+@@ -69,3 +103,76 @@ func (c *DevicesController) HandleList() mvc.Result {
  		"size":    pageSize,
  	}, "ok")
  }
@@ -5731,6 +6183,7 @@ index b8c5dbf..b9862f7 100644
 +		Observacao string `json:"observacao"`
 +		Telefone   string `json:"telefone"`
 +		Sistema    string `json:"sistema"`
++		Interno    bool   `json:"interno"` // CadenaTech: computador da equipe ou de teste, fora do B.I.
 +	}
 +	if err := c.Ctx.ReadJSON(&form); err != nil {
 +		return c.Error(nil, err.Error())
@@ -5746,12 +6199,13 @@ index b8c5dbf..b9862f7 100644
 +	if !c.empresaValida(form.EmpresaId) {
 +		return c.Error(nil, "CompanyNotFound")
 +	}
-+	n, err := c.Db.ID(form.Id).Cols("empresa_id", "apelido", "observacao", "telefone", "sistema").Update(&model.Device{
++	n, err := c.Db.ID(form.Id).Cols("empresa_id", "apelido", "observacao", "telefone", "sistema", "interno").Update(&model.Device{
 +		EmpresaId:  form.EmpresaId,
 +		Apelido:    form.Apelido,
 +		Observacao: form.Observacao,
 +		Telefone:   form.Telefone,
 +		Sistema:    form.Sistema,
++		Interno:    form.Interno,
 +	})
 +	if err != nil {
 +		return c.Error(nil, err.Error())
@@ -5784,7 +6238,7 @@ index b8c5dbf..b9862f7 100644
 +	return c.Success(nil, "DeviceSaved")
 +}
 diff --git a/soybean-admin/src/views/devices/index.vue b/soybean-admin/src/views/devices/index.vue
-index f4f3c2f..752ffb9 100644
+index f4f3c2f..d0bf4b1 100644
 --- a/soybean-admin/src/views/devices/index.vue
 +++ b/soybean-admin/src/views/devices/index.vue
 @@ -1,5 +1,9 @@
@@ -5846,7 +6300,7 @@ index f4f3c2f..752ffb9 100644
      },
      {
        key: 'rustdesk_id',
-@@ -42,9 +70,56 @@ const {
+@@ -42,9 +70,65 @@ const {
        align: 'center'
      },
      {
@@ -5857,15 +6311,24 @@ index f4f3c2f..752ffb9 100644
 +      title: $t('dataMap.device.apelido' as App.I18n.I18nKey),
 +      align: 'left',
 +      minWidth: 160,
-+      render: row =>
-+        row.apelido ? (
-+          <div class="flex-col">
-+            <span class="font-500">{row.apelido}</span>
-+            <span class="text-12px opacity-60">{row.hostname}</span>
-+          </div>
-+        ) : (
-+          row.hostname
-+        )
++      render: row => (
++        <div class="flex items-center gap-6px">
++          {row.apelido ? (
++            <div class="flex-col">
++              <span class="font-500">{row.apelido}</span>
++              <span class="text-12px opacity-60">{row.hostname}</span>
++            </div>
++          ) : (
++            <span>{row.hostname}</span>
++          )}
++          {/* CadenaTech: computador da equipe ou de teste, fora do B.I. */}
++          {row.interno ? (
++            <NTag size="small" bordered={false} title="Computador interno: os acessos a ele ficam fora do B.I.">
++              Interno
++            </NTag>
++          ) : null}
++        </div>
++      )
 +    },
 +    {
 +      key: 'empresa',
@@ -5906,7 +6369,7 @@ index f4f3c2f..752ffb9 100644
      },
      {
        key: 'username',
-@@ -70,25 +145,138 @@ const {
+@@ -70,25 +154,141 @@ const {
        key: 'created_at',
        title: $t('dataMap.audit.created_at'),
        align: 'center'
@@ -5937,7 +6400,8 @@ index f4f3c2f..752ffb9 100644
 +  apelido: '',
 +  observacao: '',
 +  telefone: '',
-+  sistema: ''
++  sistema: '',
++  interno: false
 +});
 +function abrirEdicao(row: Api.Devices.Device) {
 +  Object.assign(form, {
@@ -5948,7 +6412,8 @@ index f4f3c2f..752ffb9 100644
 +    apelido: row.apelido || '',
 +    observacao: row.observacao || '',
 +    telefone: row.telefone || '',
-+    sistema: row.sistema || ''
++    sistema: row.sistema || '',
++    interno: Boolean(row.interno)
 +  });
 +  modal.value = true;
 +}
@@ -5960,7 +6425,8 @@ index f4f3c2f..752ffb9 100644
 +    apelido: form.apelido,
 +    observacao: form.observacao,
 +    telefone: form.telefone,
-+    sistema: form.sistema
++    sistema: form.sistema,
++    interno: form.interno
 +  });
 +  salvando.value = false;
 +  if (!res.error) {
@@ -6047,7 +6513,7 @@ index f4f3c2f..752ffb9 100644
          :loading="loading"
          remote
          :row-key="row => row.id"
-@@ -96,6 +284,45 @@ const {
+@@ -96,6 +296,52 @@ const {
          class="sm:h-full"
        />
      </NCard>
@@ -6081,6 +6547,13 @@ index f4f3c2f..752ffb9 100644
 +            maxlength="255"
 +            placeholder="opcional; a busca do Técnico também procura aqui"
 +          />
++        </NFormItem>
++        <!-- CadenaTech: computador da equipe ou de teste: os acessos a ele ficam fora do B.I. -->
++        <NFormItem label="Computador interno (da equipe ou de teste)">
++          <NSpace align="center" :size="10">
++            <NSwitch v-model:value="form.interno" />
++            <span class="text-12px opacity-70">Ligado: os acessos a este computador ficam fora do B.I.</span>
++          </NSpace>
 +        </NFormItem>
 +      </NForm>
 +      <template #footer>
@@ -6145,3 +6618,3543 @@ index 92fe8ef..f66bbaa 100644
                <NSpace class="w-full" justify="end">
                  <NButton @click="reset">
                    <template #icon>
+diff --git a/backend/app/controller/admin/cadena_ftp.go b/backend/app/controller/admin/cadena_ftp.go
+new file mode 100644
+index 0000000..89cd05d
+--- /dev/null
++++ b/backend/app/controller/admin/cadena_ftp.go
+@@ -0,0 +1,61 @@
++package admin
++
++import (
++	"rustdesk-api-server-pro/app/cadenaftp"
++	"rustdesk-api-server-pro/app/form/admin"
++	"rustdesk-api-server-pro/app/model"
++
++	"github.com/kataras/iris/v12"
++	"github.com/kataras/iris/v12/mvc"
++)
++
++// CadenaTech: envio das gravacoes por FTP definido no painel (regras em app/cadenaftp). O cadastro do usuario tem
++// a configuracao propria; o FTP padrao (botao "FTP padrao" da lista de usuarios) vale para todos os outros.
++
++// ftpDoFormulario copia os campos de FTP do formulario para u. senhaAtual e a senha gravada (edicao): senha em
++// branco no formulario mantem a atual. Devolve a chave da mensagem de erro, ou vazio
++func ftpDoFormulario(f *admin.UserForm, u *model.User, senhaAtual string) string {
++	c := cadenaftp.Config{
++		Ativo:         f.FtpAtivo,
++		Servidor:      f.FtpServidor,
++		ServidorLocal: f.FtpServidorLocal,
++		Usuario:       f.FtpUsuario,
++		Senha:         f.FtpSenha,
++		Pasta:         f.FtpPasta,
++	}
++	c.Normalizar(senhaAtual)
++	u.FtpAtivo = c.Ativo
++	u.FtpServidor = c.Servidor
++	u.FtpServidorLocal = c.ServidorLocal
++	u.FtpUsuario = c.Usuario
++	u.FtpSenha = c.Senha
++	u.FtpPasta = c.Pasta
++	if !c.Completa() {
++		return "FtpIncompleto"
++	}
++	return ""
++}
++
++// HandleFtpPadrao: FTP padrao do painel, sem a senha (so se existe)
++func (c *CadenaController) HandleFtpPadrao() mvc.Result {
++	p := cadenaftp.Padrao(c.Db)
++	temSenha := p.Senha != ""
++	p.Senha = ""
++	return c.Success(iris.Map{"config": p, "tem_senha": temSenha}, "ok")
++}
++
++// HandleSalvarFtpPadrao grava o FTP padrao. Senha em branco mantem a atual
++func (c *CadenaController) HandleSalvarFtpPadrao() mvc.Result {
++	var f cadenaftp.Config
++	if err := c.Ctx.ReadJSON(&f); err != nil {
++		return c.Error(nil, err.Error())
++	}
++	f.Normalizar(cadenaftp.Padrao(c.Db).Senha)
++	if !f.Completa() {
++		return c.Error(nil, "FtpIncompleto")
++	}
++	if err := cadenaftp.SalvarPadrao(c.Db, f); err != nil {
++		return c.Error(nil, err.Error())
++	}
++	return c.Success(nil, "FtpPadraoSalvo")
++}
+diff --git a/backend/app/cadenaftp/cadenaftp.go b/backend/app/cadenaftp/cadenaftp.go
+new file mode 100644
+index 0000000..df9865d
+--- /dev/null
++++ b/backend/app/cadenaftp/cadenaftp.go
+@@ -0,0 +1,133 @@
++// Package cadenaftp: envio das gravacoes do Tecnico por FTP, definido no painel (CadenaTech).
++//
++// Vale, para cada tecnico, a primeira que existir:
++//  1. a configuracao propria do cadastro do usuario (user.ftp_ativo e user.ftp_*);
++//  2. o FTP padrao do painel (system_settings, chaves cadena_ftp_padrao_*), que serve para todos os outros;
++//  3. nenhuma: o tecnico configura o FTP no proprio programa.
++//
++// O Tecnico busca o resultado em POST /api/cadena/ftp (controller/api/user.go). A senha so vai para o Tecnico,
++// nunca volta para o painel.
++package cadenaftp
++
++import (
++	"strings"
++
++	"rustdesk-api-server-pro/app/model"
++
++	"xorm.io/xorm"
++)
++
++const PastaPadrao = "/gravacoes"
++
++// Origem da configuracao entregue ao Tecnico
++const (
++	OrigemUsuario = "usuario"
++	OrigemPadrao  = "padrao"
++)
++
++type Config struct {
++	Ativo         bool   `json:"ativo"`
++	Servidor      string `json:"servidor"`
++	ServidorLocal string `json:"servidor_local"`
++	Usuario       string `json:"usuario"`
++	Senha         string `json:"senha,omitempty"`
++	Pasta         string `json:"pasta"`
++}
++
++const prefixo = "cadena_ftp_padrao_"
++
++// Normalizar limpa os campos; senha vazia fica com senhaAtual (edicao sem trocar a senha)
++func (c *Config) Normalizar(senhaAtual string) {
++	c.Servidor = strings.TrimSpace(c.Servidor)
++	c.ServidorLocal = strings.TrimSpace(c.ServidorLocal)
++	c.Usuario = strings.TrimSpace(c.Usuario)
++	c.Senha = strings.NewReplacer("\r", "", "\n", "").Replace(c.Senha)
++	if c.Senha == "" {
++		c.Senha = senhaAtual
++	}
++	c.Pasta = strings.TrimSpace(c.Pasta)
++	if c.Pasta == "" {
++		c.Pasta = PastaPadrao
++	}
++}
++
++// Completa: ativa precisa de um endereco, do usuario e da senha
++func (c *Config) Completa() bool {
++	return !c.Ativo || ((c.Servidor != "" || c.ServidorLocal != "") && c.Usuario != "" && c.Senha != "")
++}
++
++// Padrao le o FTP padrao do painel
++func Padrao(db *xorm.Engine) Config {
++	var lista []model.SystemSettings
++	_ = db.Where("key like ?", prefixo+"%").Find(&lista)
++	v := map[string]string{}
++	for _, s := range lista {
++		v[strings.TrimPrefix(s.Key, prefixo)] = s.Value
++	}
++	c := Config{
++		Ativo:         v["ativo"] == "1",
++		Servidor:      v["servidor"],
++		ServidorLocal: v["servidor_local"],
++		Usuario:       v["usuario"],
++		Senha:         v["senha"],
++		Pasta:         v["pasta"],
++	}
++	if c.Pasta == "" {
++		c.Pasta = PastaPadrao
++	}
++	return c
++}
++
++// SalvarPadrao grava o FTP padrao (uma linha de system_settings por campo)
++func SalvarPadrao(db *xorm.Engine, c Config) error {
++	ativo := "0"
++	if c.Ativo {
++		ativo = "1"
++	}
++	campos := []struct{ chave, nome, valor string }{
++		{"ativo", "FTP padrao: ligado", ativo},
++		{"servidor", "FTP padrao: endereco externo", c.Servidor},
++		{"servidor_local", "FTP padrao: endereco na rede local", c.ServidorLocal},
++		{"usuario", "FTP padrao: usuario", c.Usuario},
++		{"senha", "FTP padrao: senha", c.Senha},
++		{"pasta", "FTP padrao: pasta", c.Pasta},
++	}
++	for _, f := range campos {
++		chave := prefixo + f.chave
++		var s model.SystemSettings
++		has, err := db.Where("key = ?", chave).Get(&s)
++		if err != nil {
++			return err
++		}
++		if has {
++			_, err = db.ID(s.Id).Cols("value").Update(&model.SystemSettings{Value: f.valor})
++		} else {
++			_, err = db.Insert(&model.SystemSettings{Name: f.nome, Key: chave, Value: f.valor})
++		}
++		if err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++// DoUsuario devolve o FTP que vale para o tecnico e a origem (vazia quando o painel nao define nada)
++func DoUsuario(db *xorm.Engine, u *model.User) (Config, string) {
++	if u == nil {
++		return Config{}, ""
++	}
++	if u.FtpAtivo {
++		return Config{
++			Ativo:         true,
++			Servidor:      u.FtpServidor,
++			ServidorLocal: u.FtpServidorLocal,
++			Usuario:       u.FtpUsuario,
++			Senha:         u.FtpSenha,
++			Pasta:         u.FtpPasta,
++		}, OrigemUsuario
++	}
++	if p := Padrao(db); p.Ativo {
++		return p, OrigemPadrao
++	}
++	return Config{}, ""
++}
+diff --git a/soybean-admin/src/views/user/list/components/ftp-padrao.vue b/soybean-admin/src/views/user/list/components/ftp-padrao.vue
+new file mode 100644
+index 0000000..88f1eeb
+--- /dev/null
++++ b/soybean-admin/src/views/user/list/components/ftp-padrao.vue
+@@ -0,0 +1,102 @@
++<script setup lang="ts">
++// CadenaTech: FTP padrao das gravacoes. Vale para todos os usuarios, menos os que tem configuracao propria no
++// cadastro (Editar usuario). O programa do tecnico busca o resultado em /api/cadena/ftp
++import { reactive, ref, watch } from 'vue';
++import { $t } from '@/locales';
++import { type CadenaFtp, fetchFtpPadrao, salvarFtpPadrao } from '@/service/api/cadena';
++
++defineOptions({ name: 'UserFtpPadrao' });
++
++const visible = defineModel<boolean>('visible', { default: false });
++
++const model: CadenaFtp = reactive({
++  ativo: false,
++  servidor: '',
++  servidor_local: '',
++  usuario: '',
++  senha: '',
++  pasta: '/gravacoes'
++});
++const temSenha = ref(false);
++const carregando = ref(false);
++const salvando = ref(false);
++
++async function carregar() {
++  carregando.value = true;
++  const { data, error } = await fetchFtpPadrao();
++  carregando.value = false;
++  if (!error && data) {
++    Object.assign(model, data.config, { senha: '' });
++    if (!model.pasta) model.pasta = '/gravacoes';
++    temSenha.value = data.tem_senha;
++  }
++}
++
++async function salvar() {
++  salvando.value = true;
++  const res = await salvarFtpPadrao({ ...model });
++  salvando.value = false;
++  if (res?.error === null) {
++    window.$message?.success($t(`api.${res.message}` as App.I18n.I18nKey));
++    visible.value = false;
++  }
++}
++
++watch(visible, v => {
++  if (v) carregar();
++});
++</script>
++
++<template>
++  <NDrawer v-model:show="visible" display-directive="show" :width="400">
++    <NDrawerContent title="FTP padrão das gravações" :native-scrollbar="false" closable>
++      <NSpin :show="carregando">
++        <NText depth="3" class="mb-16px block text-13px">
++          Vale para todos os técnicos, menos os que têm <b>configuração própria</b> no cadastro do usuário. O programa
++          do técnico recebe estes dados ao entrar na conta (e a cada 10 minutos), envia cada gravação ao fim do acesso e
++          não deixa mudar o FTP por lá.
++        </NText>
++        <NForm :model="model">
++          <NFormItem label="Usar um FTP padrão para todos">
++            <NSwitch v-model:value="model.ativo">
++              <template #checked>{{ $t('common.yesOrNo.yes') }}</template>
++              <template #unchecked>{{ $t('common.yesOrNo.no') }}</template>
++            </NSwitch>
++          </NFormItem>
++          <NText v-if="!model.ativo" depth="3" class="mb-16px block text-12px">
++            Desligado: quem não tem configuração própria configura o FTP no próprio programa (Configurações &gt; Geral).
++          </NText>
++          <template v-else>
++            <NFormItem label="Endereço externo">
++              <NInput v-model:value="model.servidor" placeholder="ftp.exemplo.com.br:21" />
++            </NFormItem>
++            <NFormItem label="Endereço na rede local (opcional)">
++              <NInput v-model:value="model.servidor_local" placeholder="192.168.0.10:21 (tentado primeiro)" />
++            </NFormItem>
++            <NFormItem label="Usuário do FTP">
++              <NInput v-model:value="model.usuario" :input-props="{ autocomplete: 'off' }" />
++            </NFormItem>
++            <NFormItem label="Senha do FTP">
++              <NInput
++                v-model:value="model.senha"
++                type="password"
++                show-password-on="click"
++                :input-props="{ autocomplete: 'new-password' }"
++                :placeholder="temSenha ? 'Deixe em branco para manter a atual' : 'Senha do FTP'"
++              />
++            </NFormItem>
++            <NFormItem label="Pasta no servidor">
++              <NInput v-model:value="model.pasta" placeholder="/gravacoes" />
++            </NFormItem>
++          </template>
++        </NForm>
++      </NSpin>
++      <template #footer>
++        <NSpace :size="16">
++          <NButton @click="visible = false">{{ $t('common.cancel') }}</NButton>
++          <NButton type="primary" :loading="salvando" @click="salvar">{{ $t('common.confirm') }}</NButton>
++        </NSpace>
++      </template>
++    </NDrawerContent>
++  </NDrawer>
++</template>
+diff --git a/backend/app/model/audit.go b/backend/app/model/audit.go
+index 3bb3e2a..38f71de 100644
+--- a/backend/app/model/audit.go
++++ b/backend/app/model/audit.go
+@@ -12,6 +12,8 @@ type Audit struct {
+ 	Uuid       string    `xorm:"'uuid' varchar(255)"`
+ 	Note       string    `xorm:"'note' varchar(255)"`
+ 	Type       int       `xorm:"'type' tinyint"`
++	// CadenaTech: conta da API do tecnico que fez o acesso (0 = acesso antigo; o B.I. descobre pela app/cadenabi)
++	UserId int `xorm:"'user_id' int default 0 index"`
+ 	ClosedAt   time.Time `xorm:"'closed_at' datetime"`
+ 	CreatedAt  time.Time `xorm:"'created_at' datetime created"`
+ 	UpdatedAt  time.Time `xorm:"'updated_at' datetime updated"`
+diff --git a/backend/app/cadenabi/contas.go b/backend/app/cadenabi/contas.go
+new file mode 100644
+index 0000000..570ec62
+--- /dev/null
++++ b/backend/app/cadenabi/contas.go
+@@ -0,0 +1,91 @@
++// Package cadenabi: B.I. dos atendimentos no painel (CadenaTech).
++//
++// O acesso (audit) chega do Cliente com peer = ["<ID do PC do tecnico>", "<nome do tecnico>"], sem a conta da API.
++// A conta e descoberta assim, nesta ordem:
++//  1. a ultima entrada (auth_token) de uma conta de tecnico naquele PC antes do inicio do acesso: e quem estava
++//     logado no programa (o Tecnico so conecta com login);
++//  2. o nome enviado igual ao nome ou ao usuario de uma conta.
++//
++// Os acessos novos ja gravam a conta (audit.user_id, controller/api/audit.go). Os antigos sao resolvidos na hora do
++// relatorio, sem alterar o banco.
++package cadenabi
++
++import (
++	"sort"
++	"strings"
++	"time"
++
++	"rustdesk-api-server-pro/app/model"
++
++	"xorm.io/xorm"
++)
++
++// Contas: entradas dos tecnicos por PC e contas por nome, carregadas uma vez por relatorio
++type Contas struct {
++	porPc    map[string][]model.AuthToken
++	porNome  map[string]int
++	Usuarios map[int]model.User
++}
++
++func normalizar(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
++
++// CarregarContas le as contas e as entradas dos tecnicos
++func CarregarContas(db *xorm.Engine) *Contas {
++	c := &Contas{porPc: map[string][]model.AuthToken{}, porNome: map[string]int{}, Usuarios: map[int]model.User{}}
++	var usuarios []model.User
++	_ = db.Cols("id", "username", "name", "is_admin", "auditor", "status").Find(&usuarios)
++	for _, u := range usuarios {
++		c.Usuarios[u.Id] = u
++		for _, n := range []string{u.Name, u.Username} {
++			if k := normalizar(n); k != "" {
++				if _, ja := c.porNome[k]; !ja {
++					c.porNome[k] = u.Id
++				}
++			}
++		}
++	}
++	var tokens []model.AuthToken
++	_ = db.Cols("user_id", "rustdesk_id", "created_at").Where("is_admin = ? and user_id > 0", false).Find(&tokens)
++	for _, t := range tokens {
++		c.porPc[t.RustdeskId] = append(c.porPc[t.RustdeskId], t)
++	}
++	for pc := range c.porPc {
++		l := c.porPc[pc]
++		sort.Slice(l, func(i, j int) bool { return l[i].CreatedAt.Before(l[j].CreatedAt) })
++	}
++	return c
++}
++
++// Conta devolve a conta do tecnico (0 = nao descoberta)
++func (c *Contas) Conta(pc, nome string, quando time.Time) int {
++	if l := c.porPc[pc]; len(l) > 0 {
++		limite := quando.Add(time.Minute) // folga entre o relogio do login e o do acesso
++		id := 0
++		for _, t := range l {
++			if t.CreatedAt.After(limite) {
++				break
++			}
++			id = t.UserId
++		}
++		if id > 0 {
++			return id
++		}
++	}
++	return c.porNome[normalizar(nome)]
++}
++
++// ContaDoTecnico descobre a conta de um acesso novo (uma consulta so, sem carregar tudo)
++func ContaDoTecnico(db *xorm.Engine, pc, nome string, quando time.Time) int {
++	var t model.AuthToken
++	if has, _ := db.Cols("user_id").Where("rustdesk_id = ? and is_admin = ? and user_id > 0 and created_at <= ?",
++		pc, false, quando.Add(time.Minute)).Desc("created_at").Get(&t); has && t.UserId > 0 {
++		return t.UserId
++	}
++	if n := normalizar(nome); n != "" {
++		var u model.User
++		if has, _ := db.Cols("id").Where("lower(name) = ? or lower(username) = ?", n, n).Asc("id").Get(&u); has {
++			return u.Id
++		}
++	}
++	return 0
++}
+diff --git a/backend/app/cadenabi/relatorio.go b/backend/app/cadenabi/relatorio.go
+new file mode 100644
+index 0000000..bcc5d2a
+--- /dev/null
++++ b/backend/app/cadenabi/relatorio.go
+@@ -0,0 +1,230 @@
++package cadenabi
++
++import (
++	"sort"
++	"strconv"
++	"strings"
++	"time"
++
++	"rustdesk-api-server-pro/app/gravacoes"
++	"rustdesk-api-server-pro/app/model"
++	"rustdesk-api-server-pro/config"
++
++	"github.com/tidwall/gjson"
++	"xorm.io/xorm"
++)
++
++// Regras do B.I. (aprovadas em 2026-11-30):
++//   - atendimento = acesso com tecnico (peer preenchido); os sem tecnico sao tentativas que nao conectaram;
++//   - acessos a computadores marcados como internos (device.interno) ficam fora;
++//   - duracao so dos acessos com fim; os sem fim aparecem como "em aberto" e nao entram nas horas;
++//   - acessos curtos (menos de 1 minuto) contam, e tambem aparecem num indicador proprio.
++
++const Curto = 60 // segundos
++
++// Filtro do relatorio. Datas no formato AAAA-MM-DD (dia inteiro, no horario do servidor)
++type Filtro struct {
++	Inicio  string
++	Fim     string
++	Tecnico string // "" todos; id da conta; "pc:<ID>" tecnico sem conta descoberta
++	Empresa string // "" todas; "0" sem empresa; id
++	Busca   string // cliente: ID, apelido, nome do computador ou usuario
++}
++
++type Acesso struct {
++	Id             int
++	Inicio         time.Time
++	Fim            time.Time
++	Aberto         bool
++	Segundos       int64
++	Conta          int
++	Tecnico        string // nome da conta, ou o nome enviado quando a conta nao foi descoberta
++	ChaveTecnico   string // id da conta ou "pc:<ID>"
++	PcTecnico      string
++	Cliente        string
++	ClienteNome    string
++	ClienteUsuario string
++	EmpresaId      int
++	Empresa        string
++	Tipo           int
++	IP             string
++	Nota           string
++	Transferencias int
++	TransferIds    []int // para contar cada transferencia uma vez so quando dois acessos se sobrepoem
++	Gravacoes      []gravacoes.Gravacao
++}
++
++// Dados: os acessos do filtro e as tentativas sem tecnico no mesmo periodo
++type Dados struct {
++	Acessos     []Acesso
++	SemConexao  int
++	Contas      *Contas
++	De, Ate     time.Time
++	SemEmpresa  string
++	Empresas    map[int]string
++}
++
++func dia(s string, padrao time.Time) time.Time {
++	if t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(s), time.Local); err == nil {
++		return t
++	}
++	return padrao
++}
++
++// Periodo devolve o primeiro e o ultimo dia do filtro (padrao: os ultimos 30 dias)
++func (f Filtro) Periodo() (time.Time, time.Time) {
++	hoje := time.Now()
++	hoje = time.Date(hoje.Year(), hoje.Month(), hoje.Day(), 0, 0, 0, 0, time.Local)
++	ate := dia(f.Fim, hoje)
++	de := dia(f.Inicio, ate.AddDate(0, 0, -29))
++	if de.After(ate) {
++		de, ate = ate, de
++	}
++	if ate.Sub(de) > 731*24*time.Hour { // no maximo dois anos por consulta
++		de = ate.AddDate(-2, 0, 0)
++	}
++	return de, ate
++}
++
++func nomeConta(u model.User) string {
++	if strings.TrimSpace(u.Name) != "" {
++		return strings.TrimSpace(u.Name)
++	}
++	return u.Username
++}
++
++// Carregar monta os acessos do filtro. comGravacoes liga a leitura das pastas do FTP
++func Carregar(db *xorm.Engine, f Filtro, comGravacoes bool) (*Dados, error) {
++	de, ate := f.Periodo()
++	ini := de.Format("2006-01-02") + " 00:00:00"
++	fim := ate.Format("2006-01-02") + " 23:59:59"
++
++	var audits []model.Audit
++	if err := db.Where("created_at >= ? and created_at <= ?", ini, fim).Asc("created_at").Find(&audits); err != nil {
++		return nil, err
++	}
++	var devices []model.Device
++	if err := db.Cols("rustdesk_id", "hostname", "username", "apelido", "empresa_id", "interno").Find(&devices); err != nil {
++		return nil, err
++	}
++	disp := map[string]model.Device{}
++	for _, d := range devices {
++		disp[d.RustdeskId] = d
++	}
++	var empresas []model.Empresa
++	_ = db.Cols("id", "nome").Find(&empresas)
++	nomesEmpresa := map[int]string{}
++	for _, e := range empresas {
++		nomesEmpresa[e.Id] = e.Nome
++	}
++	var transf []model.FileTransfer
++	_ = db.Cols("id", "rustdesk_id", "peer_id", "created_at").Where("created_at >= ? and created_at <= ?", ini,
++		ate.AddDate(0, 0, 1).Format("2006-01-02")+" 23:59:59").Find(&transf)
++	var todasGravacoes []gravacoes.Gravacao
++	if comGravacoes {
++		todasGravacoes = gravacoes.Listar()
++	}
++
++	contas := CarregarContas(db)
++	semEmpresa := config.GrupoClientes()
++	busca := strings.ToLower(strings.TrimSpace(f.Busca))
++	r := &Dados{Contas: contas, De: de, Ate: ate, SemEmpresa: semEmpresa, Empresas: nomesEmpresa}
++
++	for _, a := range audits {
++		d := disp[a.RustdeskId]
++		if d.Interno {
++			continue
++		}
++		if strings.TrimSpace(a.Peer) == "" {
++			r.SemConexao++
++			continue
++		}
++		pc := gjson.Get(a.Peer, "0").String()
++		nomeEnviado := gjson.Get(a.Peer, "1").String()
++		conta := a.UserId
++		if conta == 0 {
++			conta = contas.Conta(pc, nomeEnviado, a.CreatedAt)
++		}
++		ac := Acesso{
++			Id:             a.Id,
++			Inicio:         a.CreatedAt,
++			Conta:          conta,
++			PcTecnico:      pc,
++			Cliente:        a.RustdeskId,
++			ClienteUsuario: d.Username,
++			EmpresaId:      d.EmpresaId,
++			Tipo:           a.Type,
++			IP:             a.IP,
++			Nota:           a.Note,
++		}
++		if u, ok := contas.Usuarios[conta]; ok && conta > 0 {
++			ac.Tecnico = nomeConta(u)
++			ac.ChaveTecnico = strconv.Itoa(conta)
++		} else {
++			ac.Conta = 0
++			ac.Tecnico = nomeEnviado
++			if ac.Tecnico == "" {
++				ac.Tecnico = pc
++			}
++			ac.Tecnico += " (sem conta)"
++			ac.ChaveTecnico = "pc:" + pc
++		}
++		ac.ClienteNome = strings.TrimSpace(d.Apelido)
++		if ac.ClienteNome == "" {
++			ac.ClienteNome = d.Hostname
++		}
++		if ac.EmpresaId > 0 {
++			ac.Empresa = nomesEmpresa[ac.EmpresaId]
++		} else {
++			ac.Empresa = semEmpresa
++		}
++		if a.ClosedAt.Year() > 1970 && a.ClosedAt.After(a.CreatedAt) {
++			ac.Fim = a.ClosedAt
++			ac.Segundos = int64(a.ClosedAt.Sub(a.CreatedAt).Seconds())
++		} else if a.ClosedAt.Year() <= 1970 {
++			ac.Aberto = true
++		}
++
++		if f.Tecnico != "" && f.Tecnico != ac.ChaveTecnico {
++			continue
++		}
++		if f.Empresa != "" && f.Empresa != strconv.Itoa(ac.EmpresaId) {
++			continue
++		}
++		if busca != "" && !strings.Contains(strings.ToLower(ac.Cliente+" "+ac.ClienteNome+" "+d.Hostname+" "+ac.ClienteUsuario+" "+ac.Empresa), busca) {
++			continue
++		}
++
++		// Transferencias: do mesmo cliente e do mesmo PC do tecnico, durante o acesso
++		limite := ac.Fim
++		if limite.IsZero() {
++			limite = ac.Inicio.Add(12 * time.Hour)
++		}
++		for _, t := range transf {
++			if t.RustdeskId == ac.Cliente && t.PeerId == pc &&
++				!t.CreatedAt.Before(ac.Inicio.Add(-time.Minute)) && !t.CreatedAt.After(limite.Add(time.Minute)) {
++				ac.Transferencias++
++				ac.TransferIds = append(ac.TransferIds, t.Id)
++			}
++		}
++		if comGravacoes {
++			ac.Gravacoes = gravacoes.DoAcesso(todasGravacoes, a.RustdeskId, a.CreatedAt, a.ClosedAt)
++		}
++		r.Acessos = append(r.Acessos, ac)
++	}
++	return r, nil
++}
++
++// Mediana dos segundos (0 sem dados)
++func Mediana(v []int64) int64 {
++	if len(v) == 0 {
++		return 0
++	}
++	c := append([]int64(nil), v...)
++	sort.Slice(c, func(i, j int) bool { return c[i] < c[j] })
++	m := len(c) / 2
++	if len(c)%2 == 1 {
++		return c[m]
++	}
++	return (c[m-1] + c[m]) / 2
++}
+diff --git a/backend/app/controller/admin/cadena_bi.go b/backend/app/controller/admin/cadena_bi.go
+new file mode 100644
+index 0000000..d1198c4
+--- /dev/null
++++ b/backend/app/controller/admin/cadena_bi.go
+@@ -0,0 +1,310 @@
++package admin
++
++import (
++	"math"
++	"sort"
++	"strconv"
++
++	"rustdesk-api-server-pro/app/cadenabi"
++	"rustdesk-api-server-pro/app/gravacoes"
++	"rustdesk-api-server-pro/config"
++
++	"github.com/kataras/iris/v12"
++	"github.com/kataras/iris/v12/mvc"
++)
++
++// CadenaTech: B.I. dos atendimentos (tela B.I. do painel). Regras e montagem dos dados em app/cadenabi.
++//   GET /admin/bi/resumo   sintetico: totais, por tecnico, por dia, dia x hora, clientes e empresas
++//   GET /admin/bi/acessos  detalhado: um acesso por linha, paginado (size=0 devolve todos, para o CSV)
++// Filtros (os dois): inicio e fim (AAAA-MM-DD), tecnico, empresa, busca
++
++func (c *CadenaController) filtroBi() cadenabi.Filtro {
++	return cadenabi.Filtro{
++		Inicio:  c.Ctx.URLParamDefault("inicio", ""),
++		Fim:     c.Ctx.URLParamDefault("fim", ""),
++		Tecnico: c.Ctx.URLParamDefault("tecnico", ""),
++		Empresa: c.Ctx.URLParamDefault("empresa", ""),
++		Busca:   c.Ctx.URLParamDefault("busca", ""),
++	}
++}
++
++func horas(seg int64) float64 { return math.Round(float64(seg)/36) / 100 }
++
++type biLinha struct {
++	Chave          string  `json:"chave"`
++	Nome           string  `json:"nome"`
++	SemConta       bool    `json:"sem_conta"`
++	Acessos        int     `json:"acessos"`
++	Clientes       int     `json:"clientes"`
++	Segundos       int64   `json:"segundos"`
++	Horas          float64 `json:"horas"`
++	MediaSeg       int64   `json:"media_seg"`
++	MedianaSeg     int64   `json:"mediana_seg"`
++	Curtos         int     `json:"curtos"`
++	Abertos        int     `json:"abertos"`
++	Transferencias int     `json:"transferencias"`
++	Gravacoes      int     `json:"gravacoes"`
++	DiasAtivos     int     `json:"dias_ativos"`
++	Primeiro       string  `json:"primeiro"`
++	Ultimo         string  `json:"ultimo"`
++
++	clientes map[string]bool
++	dias     map[string]bool
++	duracoes []int64
++	// gravacoes e transferencias contadas uma vez so (dois acessos ao mesmo cliente podem se sobrepor)
++	videos map[string]int64
++	transf map[int]bool
++}
++
++func novaLinha(chave, nome string) *biLinha {
++	return &biLinha{Chave: chave, Nome: nome, clientes: map[string]bool{}, dias: map[string]bool{},
++		videos: map[string]int64{}, transf: map[int]bool{}}
++}
++
++func (l *biLinha) somar(a cadenabi.Acesso) {
++	l.Acessos++
++	l.clientes[a.Cliente] = true
++	l.dias[a.Inicio.Format("2006-01-02")] = true
++	if a.Aberto {
++		l.Abertos++
++	} else if a.Fim.Year() > 1970 {
++		l.Segundos += a.Segundos
++		l.duracoes = append(l.duracoes, a.Segundos)
++		if a.Segundos < cadenabi.Curto {
++			l.Curtos++
++		}
++	}
++	for _, id := range a.TransferIds {
++		l.transf[id] = true
++	}
++	for _, g := range a.Gravacoes {
++		l.videos[g.Nome] = g.Tamanho
++	}
++	t := a.Inicio.Format(config.TimeFormat)
++	if l.Primeiro == "" || t < l.Primeiro {
++		l.Primeiro = t
++	}
++	if t > l.Ultimo {
++		l.Ultimo = t
++	}
++}
++
++func (l *biLinha) fechar() {
++	l.Clientes = len(l.clientes)
++	l.DiasAtivos = len(l.dias)
++	l.Transferencias = len(l.transf)
++	l.Gravacoes = len(l.videos)
++	l.Horas = horas(l.Segundos)
++	if len(l.duracoes) > 0 {
++		l.MediaSeg = l.Segundos / int64(len(l.duracoes))
++	}
++	l.MedianaSeg = cadenabi.Mediana(l.duracoes)
++}
++
++// HandleBiResumo: B.I. sintetico
++func (c *CadenaController) HandleBiResumo() mvc.Result {
++	f := c.filtroBi()
++	d, err := cadenabi.Carregar(c.Db, f, true)
++	if err != nil {
++		return c.Error(nil, err.Error())
++	}
++
++	total := novaLinha("", "Total")
++	porTecnico := map[string]*biLinha{}
++	porCliente := map[string]*biLinha{}
++	porEmpresa := map[string]*biLinha{}
++	porDia := map[string]*biLinha{}
++	mapa := make([][]int, 7) // segunda = 0 ... domingo = 6, por hora
++	for i := range mapa {
++		mapa[i] = make([]int, 24)
++	}
++	tipos := map[int]int{}
++	var bytesGravacoes int64
++
++	// Contas de tecnico ativas aparecem mesmo sem acesso no periodo (so sem filtro de tecnico)
++	if f.Tecnico == "" {
++		for id, u := range d.Contas.Usuarios {
++			if u.Status > 0 && !u.Auditor {
++				k := strconv.Itoa(id)
++				porTecnico[k] = novaLinha(k, nomeDaConta(u.Name, u.Username))
++			}
++		}
++	}
++	for _, a := range d.Acessos {
++		total.somar(a)
++		lt := porTecnico[a.ChaveTecnico]
++		if lt == nil {
++			lt = novaLinha(a.ChaveTecnico, a.Tecnico)
++			lt.SemConta = a.Conta == 0
++			porTecnico[a.ChaveTecnico] = lt
++		}
++		lt.somar(a)
++		lc := porCliente[a.Cliente]
++		if lc == nil {
++			nome := a.ClienteNome
++			if nome == "" {
++				nome = a.Cliente
++			}
++			lc = novaLinha(a.Cliente, nome)
++			porCliente[a.Cliente] = lc
++		}
++		lc.somar(a)
++		ke := strconv.Itoa(a.EmpresaId)
++		le := porEmpresa[ke]
++		if le == nil {
++			le = novaLinha(ke, a.Empresa)
++			porEmpresa[ke] = le
++		}
++		le.somar(a)
++		kd := a.Inicio.Format("2006-01-02")
++		if porDia[kd] == nil {
++			porDia[kd] = novaLinha(kd, kd)
++		}
++		porDia[kd].somar(a)
++		mapa[(int(a.Inicio.Weekday())+6)%7][a.Inicio.Hour()]++
++		tipos[a.Tipo]++
++	}
++	for _, tam := range total.videos {
++		bytesGravacoes += tam
++	}
++
++	ordenar := func(m map[string]*biLinha, limite int) []*biLinha {
++		l := make([]*biLinha, 0, len(m))
++		for _, v := range m {
++			v.fechar()
++			l = append(l, v)
++		}
++		sort.Slice(l, func(i, j int) bool {
++			if l[i].Acessos != l[j].Acessos {
++				return l[i].Acessos > l[j].Acessos
++			}
++			return l[i].Nome < l[j].Nome
++		})
++		if limite > 0 && len(l) > limite {
++			l = l[:limite]
++		}
++		return l
++	}
++	total.fechar()
++
++	dias := make([]iris.Map, 0)
++	for t := d.De; !t.After(d.Ate); t = t.AddDate(0, 0, 1) {
++		k := t.Format("2006-01-02")
++		v := porDia[k]
++		if v == nil {
++			dias = append(dias, iris.Map{"dia": k, "acessos": 0, "horas": 0})
++			continue
++		}
++		v.fechar()
++		dias = append(dias, iris.Map{"dia": k, "acessos": v.Acessos, "horas": v.Horas})
++	}
++
++	// Opcoes dos filtros: todas as contas de tecnico e os tecnicos sem conta que apareceram
++	opTecnicos := make([]iris.Map, 0)
++	for _, l := range ordenar(porTecnico, 0) {
++		opTecnicos = append(opTecnicos, iris.Map{"valor": l.Chave, "nome": l.Nome})
++	}
++	opEmpresas := []iris.Map{{"valor": "0", "nome": d.SemEmpresa}}
++	for id, nome := range d.Empresas {
++		opEmpresas = append(opEmpresas, iris.Map{"valor": strconv.Itoa(id), "nome": nome})
++	}
++	sort.Slice(opEmpresas[1:], func(i, j int) bool {
++		return opEmpresas[1+i]["nome"].(string) < opEmpresas[1+j]["nome"].(string)
++	})
++
++	return c.Success(iris.Map{
++		"inicio":          d.De.Format("2006-01-02"),
++		"fim":             d.Ate.Format("2006-01-02"),
++		"total":           total,
++		"tecnicos_ativos": len(ativos(porTecnico)),
++		"sem_conexao":     d.SemConexao,
++		"gravacoes_bytes": bytesGravacoes,
++		"tecnicos":        ordenar(porTecnico, 0),
++		"clientes":        ordenar(porCliente, 15),
++		"empresas":        ordenar(porEmpresa, 0),
++		"dias":            dias,
++		"mapa":            mapa,
++		"tipos":           iris.Map{"controle": tipos[0], "arquivos": tipos[1], "outros": len(d.Acessos) - tipos[0] - tipos[1]},
++		"opcoes":          iris.Map{"tecnicos": opTecnicos, "empresas": opEmpresas},
++	}, "ok")
++}
++
++func ativos(m map[string]*biLinha) []*biLinha {
++	l := make([]*biLinha, 0)
++	for _, v := range m {
++		if v.Acessos > 0 {
++			l = append(l, v)
++		}
++	}
++	return l
++}
++
++func nomeDaConta(nome, usuario string) string {
++	if nome != "" {
++		return nome
++	}
++	return usuario
++}
++
++// HandleBiAcessos: B.I. detalhado (um acesso por linha, do mais novo ao mais antigo)
++func (c *CadenaController) HandleBiAcessos() mvc.Result {
++	f := c.filtroBi()
++	d, err := cadenabi.Carregar(c.Db, f, true)
++	if err != nil {
++		return c.Error(nil, err.Error())
++	}
++	atual := c.Ctx.URLParamIntDefault("current", 1)
++	tamanho := c.Ctx.URLParamIntDefault("size", 20)
++	lista := d.Acessos
++	sort.Slice(lista, func(i, j int) bool { return lista[i].Inicio.After(lista[j].Inicio) })
++	de, ate := 0, len(lista)
++	if tamanho > 0 {
++		if atual < 1 {
++			atual = 1
++		}
++		de = (atual - 1) * tamanho
++		if de > len(lista) {
++			de = len(lista)
++		}
++		if de+tamanho < ate {
++			ate = de + tamanho
++		}
++	}
++	registros := make([]iris.Map, 0, ate-de)
++	for _, a := range lista[de:ate] {
++		videos := make([]iris.Map, 0, len(a.Gravacoes))
++		for _, g := range a.Gravacoes {
++			videos = append(videos, iris.Map{"nome": g.Nome, "tela": g.Tela, "tamanho": g.Tamanho, "url": gravacoes.Link(g.Nome)})
++		}
++		fim := ""
++		if a.Fim.Year() > 1970 {
++			fim = a.Fim.Format(config.TimeFormat)
++		}
++		registros = append(registros, iris.Map{
++			"id":              a.Id,
++			"inicio":          a.Inicio.Format(config.TimeFormat),
++			"fim":             fim,
++			"aberto":          a.Aberto,
++			"segundos":        a.Segundos,
++			"tecnico":         a.Tecnico,
++			"tecnico_chave":   a.ChaveTecnico,
++			"sem_conta":       a.Conta == 0,
++			"tecnico_pc":      a.PcTecnico,
++			"cliente":         a.Cliente,
++			"cliente_nome":    a.ClienteNome,
++			"cliente_usuario": a.ClienteUsuario,
++			"empresa":         a.Empresa,
++			"tipo":            a.Tipo,
++			"ip":              a.IP,
++			"nota":            a.Nota,
++			"transferencias":  a.Transferencias,
++			"gravacoes":       videos,
++		})
++	}
++	return c.Success(iris.Map{
++		"total":   len(lista),
++		"records": registros,
++		"current": atual,
++		"size":    tamanho,
++	}, "ok")
++}
+diff --git a/soybean-admin/src/views/bi/index.vue b/soybean-admin/src/views/bi/index.vue
+new file mode 100644
+index 0000000..4dc8116
+--- /dev/null
++++ b/soybean-admin/src/views/bi/index.vue
+@@ -0,0 +1,694 @@
++<script setup lang="tsx">
++// CadenaTech: B.I. dos atendimentos. Sintetico (totais, por tecnico, por dia, dia x hora, clientes e empresas) e
++// detalhado (um acesso por linha). Regras na API (app/cadenabi): atendimento = acesso com tecnico; os computadores
++// marcados como internos (Dispositivos) ficam fora; duracao so dos acessos com fim
++import { computed, onMounted, reactive, ref, watch } from 'vue';
++import { useRoute } from 'vue-router';
++import { NButton, NTag, type DataTableColumns } from 'naive-ui';
++import { useEcharts } from '@/hooks/common/echarts';
++import { useThemeStore } from '@/store/modules/theme';
++import {
++  type CadenaBiAcesso,
++  type CadenaBiLinha,
++  type CadenaBiResumo,
++  fetchBiAcessos,
++  fetchBiResumo
++} from '@/service/api/cadena';
++import { cadenaBaixarCsv } from '@/utils/cadena-csv';
++
++defineOptions({ name: 'CadenaBi' });
++
++const themeStore = useThemeStore();
++
++// ---------------------------------------------------------------- filtros
++
++function iso(d: Date) {
++  const p = (n: number) => String(n).padStart(2, '0');
++  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
++}
++function diasAtras(n: number) {
++  const d = new Date();
++  d.setHours(0, 0, 0, 0);
++  d.setDate(d.getDate() - n);
++  return d;
++}
++
++const periodo = ref<[number, number]>([diasAtras(29).getTime(), diasAtras(0).getTime()]);
++const filtro = reactive({ tecnico: null as string | null, empresa: null as string | null, busca: '' });
++
++const atalhos = [
++  { nome: 'Hoje', de: () => diasAtras(0), ate: () => diasAtras(0) },
++  { nome: '7 dias', de: () => diasAtras(6), ate: () => diasAtras(0) },
++  { nome: '30 dias', de: () => diasAtras(29), ate: () => diasAtras(0) },
++  {
++    nome: 'Este mês',
++    de: () => {
++      const d = diasAtras(0);
++      d.setDate(1);
++      return d;
++    },
++    ate: () => diasAtras(0)
++  },
++  {
++    nome: 'Mês passado',
++    de: () => {
++      const d = diasAtras(0);
++      d.setDate(1);
++      d.setMonth(d.getMonth() - 1);
++      return d;
++    },
++    ate: () => {
++      const d = diasAtras(0);
++      d.setDate(0);
++      return d;
++    }
++  }
++];
++function usarAtalho(a: (typeof atalhos)[number]) {
++  periodo.value = [a.de().getTime(), a.ate().getTime()];
++  carregar();
++}
++
++const parametros = computed(() => ({
++  inicio: iso(new Date(periodo.value[0])),
++  fim: iso(new Date(periodo.value[1])),
++  tecnico: filtro.tecnico ?? '',
++  empresa: filtro.empresa ?? '',
++  busca: filtro.busca.trim()
++}));
++
++// ---------------------------------------------------------------- formatos
++
++function duracao(seg: number) {
++  if (!seg) return '0 min';
++  const h = Math.floor(seg / 3600);
++  const m = Math.floor((seg % 3600) / 60);
++  const s = Math.floor(seg % 60);
++  if (h > 0) return `${h} h ${String(m).padStart(2, '0')} min`;
++  if (m > 0) return `${m} min${s ? ` ${s} s` : ''}`;
++  return `${s} s`;
++}
++function horasTexto(h: number) {
++  return h.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
++}
++function dataHora(s: string) {
++  if (!s) return '';
++  return `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16)}`;
++}
++function tamanho(bytes: number) {
++  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
++  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
++  return `${Math.round(bytes / 1024)} KB`;
++}
++const tipos: Record<number, string> = { 0: 'Controle', 1: 'Arquivos', 2: 'Túnel', 3: 'Câmera', 4: 'Terminal' };
++
++// ---------------------------------------------------------------- sintetico
++
++const aba = ref<'sintetico' | 'detalhado'>('sintetico');
++const carregando = ref(false);
++const resumo = ref<CadenaBiResumo | null>(null);
++
++const indicadores = computed(() => {
++  const r = resumo.value;
++  if (!r) return [];
++  const t = r.total;
++  return [
++    { titulo: 'Atendimentos', valor: t.acessos.toLocaleString('pt-BR'), dica: 'Acessos com técnico no período' },
++    { titulo: 'Técnicos ativos', valor: String(r.tecnicos_ativos), dica: 'Técnicos com pelo menos um atendimento' },
++    { titulo: 'Clientes atendidos', valor: t.clientes.toLocaleString('pt-BR'), dica: 'Computadores diferentes' },
++    { titulo: 'Horas conectadas', valor: horasTexto(t.horas), dica: 'Soma do tempo com o acesso aberto (só os encerrados)' },
++    { titulo: 'Duração típica', valor: duracao(t.mediana_seg), dica: `Mediana. Média: ${duracao(t.media_seg)}` },
++    { titulo: 'Acessos curtos', valor: String(t.curtos), dica: 'Menos de 1 minuto (contam como atendimento)' },
++    { titulo: 'Em aberto', valor: String(t.abertos), dica: 'Sem fim registrado: em andamento ou o fechamento não chegou' },
++    { titulo: 'Sem conexão', valor: String(r.sem_conexao), dica: 'Tentativas que não chegaram a conectar (sem técnico)' },
++    { titulo: 'Transferências', valor: String(t.transferencias), dica: 'Envios e recebimentos de arquivos' },
++    { titulo: 'Gravações', valor: `${t.gravacoes}`, dica: `Vídeos no FTP: ${tamanho(r.gravacoes_bytes)}` }
++  ];
++});
++
++function colunasLinha(nomeTitulo: string, comTecnico = false): DataTableColumns<CadenaBiLinha> {
++  return [
++    {
++      key: 'nome',
++      title: nomeTitulo,
++      minWidth: 170,
++      fixed: 'left',
++      sorter: (a, b) => a.nome.localeCompare(b.nome),
++      render: row => (
++        <div class="flex items-center gap-6px">
++          <span class={row.acessos ? 'font-500' : 'opacity-50'}>{row.nome}</span>
++          {comTecnico && row.sem_conta ? (
++            <NTag size="tiny" bordered={false} title="O acesso não pôde ser ligado a uma conta da API">
++              sem conta
++            </NTag>
++          ) : null}
++        </div>
++      )
++    },
++    { key: 'acessos', title: 'Atendimentos', align: 'right', minWidth: 120, sorter: (a, b) => a.acessos - b.acessos },
++    { key: 'clientes', title: 'Clientes', align: 'right', minWidth: 90, sorter: (a, b) => a.clientes - b.clientes },
++    {
++      key: 'horas',
++      title: 'Horas',
++      align: 'right',
++      minWidth: 80,
++      sorter: (a, b) => a.segundos - b.segundos,
++      render: row => horasTexto(row.horas)
++    },
++    {
++      key: 'mediana_seg',
++      title: 'Duração típica',
++      align: 'right',
++      minWidth: 130,
++      sorter: (a, b) => a.mediana_seg - b.mediana_seg,
++      render: row => (row.acessos ? duracao(row.mediana_seg) : '—')
++    },
++    {
++      key: 'media_seg',
++      title: 'Média',
++      align: 'right',
++      sorter: (a, b) => a.media_seg - b.media_seg,
++      render: row => (row.acessos ? duracao(row.media_seg) : '—')
++    },
++    { key: 'curtos', title: '< 1 min', align: 'right', sorter: (a, b) => a.curtos - b.curtos },
++    { key: 'abertos', title: 'Em aberto', align: 'right', sorter: (a, b) => a.abertos - b.abertos },
++    { key: 'transferencias', title: 'Transf.', align: 'right', sorter: (a, b) => a.transferencias - b.transferencias },
++    { key: 'gravacoes', title: 'Gravações', align: 'right', sorter: (a, b) => a.gravacoes - b.gravacoes },
++    ...(comTecnico
++      ? ([
++          { key: 'dias_ativos', title: 'Dias ativos', align: 'right', sorter: (a, b) => a.dias_ativos - b.dias_ativos },
++          { key: 'ultimo', title: 'Último', align: 'center', render: row => dataHora(row.ultimo) || '—' }
++        ] as DataTableColumns<CadenaBiLinha>)
++      : [])
++  ];
++}
++
++const colunasTecnicos = colunasLinha('Técnico', true);
++const colunasClientes = colunasLinha('Cliente');
++const colunasEmpresas = colunasLinha('Empresa');
++
++function verDetalhado(row: CadenaBiLinha) {
++  filtro.tecnico = row.chave;
++  aba.value = 'detalhado';
++  carregar();
++}
++
++// Atendimentos por dia: uma serie (cor do tema); as horas vao na dica
++const { domRef: graficoDias, updateOptions } = useEcharts(() => ({
++  tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
++  grid: { left: 8, right: 16, top: 16, bottom: 8, containLabel: true },
++  xAxis: { type: 'category', data: [] as string[], axisTick: { show: false } },
++  yAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { opacity: 0.35 } } },
++  series: [{ type: 'bar', name: 'Atendimentos', data: [] as number[] }]
++}));
++
++function desenharDias(r: CadenaBiResumo) {
++  const horasDia = r.dias.map(d => d.horas);
++  updateOptions(opt => {
++    opt.xAxis = {
++      type: 'category',
++      data: r.dias.map(d => `${d.dia.slice(8, 10)}/${d.dia.slice(5, 7)}`),
++      axisTick: { show: false }
++    };
++    opt.tooltip = {
++      trigger: 'axis',
++      axisPointer: { type: 'shadow' },
++      formatter: (p: any) => {
++        const i = p[0]?.dataIndex ?? 0;
++        return `${p[0]?.name}<br/>Atendimentos: <b>${p[0]?.value}</b><br/>Horas: ${horasTexto(horasDia[i] || 0)}`;
++      }
++    };
++    opt.series = [
++      {
++        type: 'bar',
++        name: 'Atendimentos',
++        color: themeStore.themeColor,
++        barMaxWidth: 22,
++        itemStyle: { borderRadius: [4, 4, 0, 0] },
++        data: r.dias.map(d => d.acessos)
++      }
++    ];
++    return opt;
++  });
++}
++
++// Dia da semana x hora: grade numa cor so (a do tema), mais forte com mais atendimentos
++const diasSemana = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
++const maiorCelula = computed(() => Math.max(1, ...(resumo.value?.mapa.flat() || [0])));
++function corCelula(v: number) {
++  if (!v) return 'transparent';
++  const a = 0.15 + 0.85 * (v / maiorCelula.value);
++  const hex = themeStore.themeColor.replace('#', '');
++  const n = Number.parseInt(hex.length === 3 ? hex.replace(/./g, '$&$&') : hex, 16);
++  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a.toFixed(2)})`;
++}
++
++// ---------------------------------------------------------------- detalhado
++
++const detalhe = reactive({ registros: [] as CadenaBiAcesso[], total: 0, pagina: 1, tamanho: 20, carregando: false });
++
++const colunasDetalhe: DataTableColumns<CadenaBiAcesso> = [
++  { key: 'inicio', title: 'Início', width: 110, render: row => dataHora(row.inicio) },
++  {
++    key: 'segundos',
++    title: 'Duração',
++    width: 120,
++    render: row =>
++      row.aberto ? (
++        <NTag size="small" bordered={false} type="warning">
++          em aberto
++        </NTag>
++      ) : (
++        <span title={row.fim ? `Fim: ${dataHora(row.fim)}` : ''}>{duracao(row.segundos)}</span>
++      )
++  },
++  {
++    key: 'tecnico',
++    title: 'Técnico',
++    minWidth: 150,
++    render: row => (
++      <div class="flex-col">
++        <span>{row.tecnico}</span>
++        <span class="text-12px opacity-60">PC {row.tecnico_pc}</span>
++      </div>
++    )
++  },
++  {
++    key: 'cliente',
++    title: 'Cliente',
++    minWidth: 180,
++    render: row => (
++      <div class="flex-col">
++        <span class="font-500">{row.cliente_nome || row.cliente}</span>
++        <span class="text-12px opacity-60">
++          ID {row.cliente}
++          {row.cliente_usuario ? ` · ${row.cliente_usuario}` : ''}
++        </span>
++      </div>
++    )
++  },
++  { key: 'empresa', title: 'Empresa', minWidth: 130, ellipsis: { tooltip: true } },
++  { key: 'tipo', title: 'Tipo', width: 90, render: row => tipos[row.tipo] || String(row.tipo) },
++  { key: 'transferencias', title: 'Transf.', width: 70, align: 'right' },
++  {
++    key: 'gravacoes',
++    title: 'Gravação',
++    width: 110,
++    align: 'center',
++    render: row =>
++      row.gravacoes.length ? (
++        <NButton size="tiny" type="primary" ghost onClick={() => abrirVideo(row)}>
++          {row.gravacoes.length > 1 ? `Assistir (${row.gravacoes.length})` : 'Assistir'}
++        </NButton>
++      ) : (
++        <span class="opacity-40">—</span>
++      )
++  },
++  { key: 'nota', title: 'Nota', minWidth: 160, ellipsis: { tooltip: true }, render: row => row.nota || '' },
++  { key: 'ip', title: 'IP', width: 120 }
++];
++
++const paginacao = computed(() => ({
++  page: detalhe.pagina,
++  pageSize: detalhe.tamanho,
++  itemCount: detalhe.total,
++  showSizePicker: true,
++  pageSizes: [20, 50, 100],
++  prefix: () => `${detalhe.total} acessos`,
++  onUpdatePage: (p: number) => {
++    detalhe.pagina = p;
++    carregarDetalhe();
++  },
++  onUpdatePageSize: (s: number) => {
++    detalhe.tamanho = s;
++    detalhe.pagina = 1;
++    carregarDetalhe();
++  }
++}));
++
++async function carregarDetalhe() {
++  detalhe.carregando = true;
++  const { data, error } = await fetchBiAcessos({ ...parametros.value, current: detalhe.pagina, size: detalhe.tamanho });
++  detalhe.carregando = false;
++  if (!error && data) {
++    detalhe.registros = data.records;
++    detalhe.total = data.total;
++  }
++}
++
++// Video da gravacao (link assinado, como no Registro de acessos)
++const baseServico = import.meta.env.VITE_SERVICE_BASE_URL || '';
++const modalVideo = ref(false);
++const acessoVideo = ref<CadenaBiAcesso | null>(null);
++const videoAtual = ref<CadenaBiAcesso['gravacoes'][number] | null>(null);
++const linkVideo = computed(() => (videoAtual.value ? baseServico + videoAtual.value.url : ''));
++function abrirVideo(row: CadenaBiAcesso) {
++  acessoVideo.value = row;
++  videoAtual.value = row.gravacoes.reduce<CadenaBiAcesso['gravacoes'][number] | null>(
++    (maior, g) => (!maior || g.tamanho > maior.tamanho ? g : maior),
++    null
++  );
++  modalVideo.value = true;
++}
++
++// ---------------------------------------------------------------- carga e CSV
++
++async function carregar() {
++  carregando.value = true;
++  detalhe.pagina = 1;
++  const [r] = await Promise.all([fetchBiResumo(parametros.value), carregarDetalhe()]);
++  carregando.value = false;
++  if (!r.error && r.data) {
++    resumo.value = r.data;
++    desenharDias(r.data);
++  }
++}
++
++const opcoesTecnico = computed(() =>
++  (resumo.value?.opcoes.tecnicos || []).map(t => ({ label: t.nome, value: t.valor }))
++);
++const opcoesEmpresa = computed(() =>
++  (resumo.value?.opcoes.empresas || []).map(e => ({ label: e.nome, value: e.valor }))
++);
++
++function csvLinhas(nome: string, titulo: string, linhas: CadenaBiLinha[]) {
++  cadenaBaixarCsv<CadenaBiLinha>(
++    nome,
++    [
++      { titulo, valor: l => l.nome },
++      { titulo: 'Atendimentos', valor: l => l.acessos },
++      { titulo: 'Clientes', valor: l => l.clientes },
++      { titulo: 'Horas', valor: l => horasTexto(l.horas) },
++      { titulo: 'Duração típica (min)', valor: l => (l.mediana_seg / 60).toFixed(1).replace('.', ',') },
++      { titulo: 'Média (min)', valor: l => (l.media_seg / 60).toFixed(1).replace('.', ',') },
++      { titulo: 'Acessos < 1 min', valor: l => l.curtos },
++      { titulo: 'Em aberto', valor: l => l.abertos },
++      { titulo: 'Transferências', valor: l => l.transferencias },
++      { titulo: 'Gravações', valor: l => l.gravacoes },
++      { titulo: 'Dias ativos', valor: l => l.dias_ativos },
++      { titulo: 'Primeiro', valor: l => l.primeiro },
++      { titulo: 'Último', valor: l => l.ultimo }
++    ],
++    linhas
++  );
++}
++
++const exportando = ref(false);
++async function csvDetalhado() {
++  exportando.value = true;
++  const { data, error } = await fetchBiAcessos({ ...parametros.value, current: 1, size: 0 });
++  exportando.value = false;
++  if (error || !data) return;
++  cadenaBaixarCsv<CadenaBiAcesso>(
++    `bi-acessos-${parametros.value.inicio}-a-${parametros.value.fim}`,
++    [
++      { titulo: 'Início', valor: a => a.inicio },
++      { titulo: 'Fim', valor: a => (a.aberto ? 'em aberto' : a.fim) },
++      { titulo: 'Duração (min)', valor: a => (a.aberto ? '' : (a.segundos / 60).toFixed(1).replace('.', ',')) },
++      { titulo: 'Técnico', valor: a => a.tecnico },
++      { titulo: 'PC do técnico', valor: a => a.tecnico_pc },
++      { titulo: 'Cliente', valor: a => a.cliente_nome },
++      { titulo: 'ID do cliente', valor: a => a.cliente },
++      { titulo: 'Usuário do cliente', valor: a => a.cliente_usuario },
++      { titulo: 'Empresa', valor: a => a.empresa },
++      { titulo: 'Tipo', valor: a => tipos[a.tipo] || a.tipo },
++      { titulo: 'Transferências', valor: a => a.transferencias },
++      { titulo: 'Gravações', valor: a => a.gravacoes.length },
++      { titulo: 'Nota', valor: a => a.nota },
++      { titulo: 'IP', valor: a => a.ip }
++    ],
++    data.records
++  );
++}
++
++// A tela Inicio abre o B.I. ja filtrado: ?inicio=AAAA-MM-DD&fim=AAAA-MM-DD&tecnico=<chave>&busca=<cliente>&aba=detalhado
++const route = useRoute();
++function aplicarConsulta() {
++  const q = route.query;
++  const texto = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
++  const formato = /^\d{4}-\d{2}-\d{2}$/;
++  if (!['inicio', 'fim', 'tecnico', 'busca', 'aba'].some(k => texto(q[k]))) return false;
++  const de = texto(q.inicio);
++  const ate = texto(q.fim);
++  if (formato.test(de) && formato.test(ate)) {
++    const local = (s: string) => {
++      const [a, m, d] = s.split('-').map(Number);
++      return new Date(a, m - 1, d).getTime();
++    };
++    periodo.value = [local(de), local(ate)];
++  }
++  filtro.tecnico = texto(q.tecnico) || null;
++  filtro.empresa = null;
++  filtro.busca = texto(q.busca);
++  aba.value = texto(q.aba) === 'detalhado' || texto(q.tecnico) ? 'detalhado' : 'sintetico';
++  return true;
++}
++aplicarConsulta();
++
++watch(
++  () => [filtro.tecnico, filtro.empresa],
++  () => carregar()
++);
++// a aba do B.I. pode ficar aberta: um novo clique na tela Inicio troca os filtros
++watch(
++  () => route.query,
++  () => {
++    if (route.name === 'bi' && aplicarConsulta()) carregar();
++  }
++);
++
++onMounted(carregar);
++</script>
++
++<template>
++  <div class="flex-col-stretch gap-16px">
++    <!-- Filtros: uma linha acima de tudo -->
++    <NCard :bordered="false" size="small" class="card-wrapper">
++      <div class="flex flex-wrap items-center gap-10px">
++        <NDatePicker
++          v-model:value="periodo"
++          type="daterange"
++          format="dd/MM/yyyy"
++          :clearable="false"
++          class="w-260px"
++          @update:value="carregar"
++        />
++        <NButtonGroup size="small">
++          <NButton v-for="a in atalhos" :key="a.nome" @click="usarAtalho(a)">{{ a.nome }}</NButton>
++        </NButtonGroup>
++        <NSelect
++          v-model:value="filtro.tecnico"
++          :options="opcoesTecnico"
++          clearable
++          filterable
++          placeholder="Todos os técnicos"
++          class="w-200px"
++        />
++        <NSelect
++          v-model:value="filtro.empresa"
++          :options="opcoesEmpresa"
++          clearable
++          filterable
++          placeholder="Todas as empresas"
++          class="w-200px"
++        />
++        <NInput
++          v-model:value="filtro.busca"
++          clearable
++          placeholder="Cliente: ID, nome ou usuário"
++          :style="{ width: '220px' }"
++          @keyup.enter="carregar"
++          @clear="carregar"
++        />
++        <NButton type="primary" :loading="carregando" @click="carregar">Atualizar</NButton>
++      </div>
++      <div class="pt-8px text-12px opacity-60">
++        Atendimento = acesso com técnico. Computadores marcados como internos (Dispositivos) ficam fora. As horas são o
++        tempo com o acesso aberto, só dos acessos já encerrados.
++      </div>
++    </NCard>
++
++    <NTabs v-model:value="aba" type="line" animated>
++      <!-- ==================================================== SINTETICO -->
++      <NTabPane name="sintetico" tab="Sintético" display-directive="show">
++        <NSpin :show="carregando">
++          <div class="flex-col-stretch gap-16px">
++            <div class="grid grid-cols-2 gap-12px md:grid-cols-5">
++              <NCard v-for="k in indicadores" :key="k.titulo" :bordered="false" size="small" class="card-wrapper">
++                <div class="text-12px opacity-70" :title="k.dica">{{ k.titulo }}</div>
++                <div class="pt-4px text-24px font-600 tabular-nums">{{ k.valor }}</div>
++                <div class="truncate pt-2px text-11px opacity-50" :title="k.dica">{{ k.dica }}</div>
++              </NCard>
++            </div>
++
++            <NCard title="Por técnico" :bordered="false" size="small" class="card-wrapper">
++              <template #header-extra>
++                <NButton
++                  size="small"
++                  :disabled="!resumo"
++                  @click="csvLinhas(`bi-tecnicos-${parametros.inicio}-a-${parametros.fim}`, 'Técnico', resumo!.tecnicos)"
++                >
++                  Exportar CSV
++                </NButton>
++              </template>
++              <NDataTable
++                :columns="colunasTecnicos"
++                :data="resumo?.tecnicos || []"
++                size="small"
++                :scroll-x="1250"
++                :row-key="r => r.chave"
++                :row-props="r => ({ style: 'cursor: pointer', title: 'Ver os acessos deste técnico', onClick: () => verDetalhado(r) })"
++              />
++            </NCard>
++
++            <div class="grid grid-cols-1 gap-16px lg:grid-cols-2">
++              <NCard title="Atendimentos por dia" :bordered="false" size="small" class="card-wrapper">
++                <div ref="graficoDias" class="h-260px" />
++              </NCard>
++              <NCard title="Dia da semana × hora" :bordered="false" size="small" class="card-wrapper">
++                <div v-if="resumo" class="overflow-x-auto">
++                  <table class="mapa w-full">
++                    <thead>
++                      <tr>
++                        <th></th>
++                        <th v-for="h in 24" :key="h" class="text-10px font-400 opacity-60">
++                          {{ (h - 1) % 3 === 0 ? `${h - 1}h` : '' }}
++                        </th>
++                      </tr>
++                    </thead>
++                    <tbody>
++                      <tr v-for="(linha, d) in resumo.mapa" :key="d">
++                        <td class="pr-6px text-12px opacity-70">{{ diasSemana[d] }}</td>
++                        <td
++                          v-for="(v, h) in linha"
++                          :key="h"
++                          class="celula"
++                          :style="{ background: corCelula(v) }"
++                          :title="`${diasSemana[d]} ${h}h: ${v} atendimento${v === 1 ? '' : 's'}`"
++                        />
++                      </tr>
++                    </tbody>
++                  </table>
++                  <div class="flex items-center gap-6px pt-8px text-11px opacity-60">
++                    <span>menos</span>
++                    <span v-for="n in 5" :key="n" class="legenda" :style="{ background: corCelula((n / 5) * maiorCelula) }" />
++                    <span>mais (máx. {{ maiorCelula }} no período)</span>
++                  </div>
++                </div>
++              </NCard>
++            </div>
++
++            <div class="grid grid-cols-1 gap-16px lg:grid-cols-2">
++              <NCard title="Clientes mais atendidos" :bordered="false" size="small" class="card-wrapper">
++                <template #header-extra>
++                  <NButton
++                    size="small"
++                    :disabled="!resumo"
++                    @click="csvLinhas(`bi-clientes-${parametros.inicio}-a-${parametros.fim}`, 'Cliente', resumo!.clientes)"
++                  >
++                    CSV
++                  </NButton>
++                </template>
++                <NDataTable
++                  :columns="colunasClientes.slice(0, 5)"
++                  :scroll-x="600"
++                  :data="resumo?.clientes || []"
++                  size="small"
++                  :row-key="r => r.chave"
++                />
++              </NCard>
++              <NCard title="Por empresa" :bordered="false" size="small" class="card-wrapper">
++                <template #header-extra>
++                  <NButton
++                    size="small"
++                    :disabled="!resumo"
++                    @click="csvLinhas(`bi-empresas-${parametros.inicio}-a-${parametros.fim}`, 'Empresa', resumo!.empresas)"
++                  >
++                    CSV
++                  </NButton>
++                </template>
++                <NDataTable
++                  :columns="colunasEmpresas.slice(0, 5)"
++                  :scroll-x="600"
++                  :data="resumo?.empresas || []"
++                  size="small"
++                  :row-key="r => r.chave"
++                />
++                <div v-if="resumo && resumo.empresas.length <= 1" class="pt-8px text-12px opacity-60">
++                  Cadastre as empresas e ligue os computadores a elas (Empresas e Dispositivos) para ver a divisão aqui.
++                </div>
++              </NCard>
++            </div>
++          </div>
++        </NSpin>
++      </NTabPane>
++
++      <!-- ==================================================== DETALHADO -->
++      <NTabPane name="detalhado" tab="Detalhado" display-directive="show">
++        <NCard :bordered="false" size="small" class="card-wrapper">
++          <template #header>
++            <span class="text-14px">Um acesso por linha, do mais novo ao mais antigo</span>
++          </template>
++          <template #header-extra>
++            <NButton size="small" :loading="exportando" @click="csvDetalhado">Exportar CSV</NButton>
++          </template>
++          <NDataTable
++            remote
++            :columns="colunasDetalhe"
++            :data="detalhe.registros"
++            :loading="detalhe.carregando"
++            :pagination="paginacao"
++            :scroll-x="1350"
++            size="small"
++            :row-key="r => r.id"
++          />
++        </NCard>
++      </NTabPane>
++    </NTabs>
++
++    <NModal
++      v-model:show="modalVideo"
++      preset="card"
++      :title="acessoVideo ? `Gravação · ${acessoVideo.tecnico} → ${acessoVideo.cliente_nome || acessoVideo.cliente}` : 'Gravação'"
++      class="w-960px max-w-95vw"
++    >
++      <video v-if="linkVideo" :key="linkVideo" :src="linkVideo" controls autoplay class="max-h-70vh w-full bg-black" />
++      <div v-if="acessoVideo && acessoVideo.gravacoes.length > 1" class="pt-12px">
++        <NSpace size="small">
++          <NButton
++            v-for="g in acessoVideo.gravacoes"
++            :key="g.nome"
++            size="small"
++            :type="videoAtual && videoAtual.nome === g.nome ? 'primary' : 'default'"
++            @click="videoAtual = g"
++          >
++            tela {{ Number(g.tela) + 1 }} · {{ tamanho(g.tamanho) }}
++          </NButton>
++        </NSpace>
++      </div>
++    </NModal>
++  </div>
++</template>
++
++<style scoped>
++.mapa {
++  border-collapse: separate;
++  border-spacing: 2px;
++}
++.celula {
++  height: 22px;
++  min-width: 14px;
++  border-radius: 3px;
++  outline: 1px solid rgb(128 128 128 / 0.12);
++}
++.celula:hover {
++  outline: 2px solid rgb(128 128 128 / 0.6);
++}
++.legenda {
++  display: inline-block;
++  width: 14px;
++  height: 10px;
++  border-radius: 2px;
++  outline: 1px solid rgb(128 128 128 / 0.12);
++}
++</style>
+diff --git a/soybean-admin/src/views/home/modules/line-chart.vue b/soybean-admin/src/views/home/modules/line-chart.vue
+index 6387eac..073eb01 100644
+--- a/soybean-admin/src/views/home/modules/line-chart.vue
++++ b/soybean-admin/src/views/home/modules/line-chart.vue
+@@ -1,173 +1,133 @@
+ <script setup lang="ts">
+-import { $t } from '@/locales';
++// CadenaTech: atendimentos por dia (barras, cor do tema, com a media tracejada) e computadores novos (linha), nos
++// ultimos 7 ou 30 dias. Os dados vem do resumo da tela Inicio (cadena-inicio.vue). A dica mostra tambem as horas e
++// quantos tecnicos atenderam. Hoje fica destacado.
++import { computed, watch } from 'vue';
+ import { useEcharts } from '@/hooks/common/echarts';
+-import { fetchLineCharts } from '@/service/api/home';
++import { useThemeStore } from '@/store/modules/theme';
++import type { CadenaInicioContagem, CadenaInicioResumo } from '@/service/api/cadena';
++import { SEMANA_CURTA, dataIso, horasTexto } from './cadena-inicio-util';
+ 
+-defineOptions({
+-  name: 'LineChart'
++defineOptions({ name: 'LineChart' });
++
++const props = defineProps<{
++  serie: CadenaInicioResumo['serie'];
++  dias: number;
++  periodo?: CadenaInicioContagem;
++}>();
++
++const themeStore = useThemeStore();
++const corNovos = '#26deca';
++const NOME_ATEND = 'Atendimentos';
++const NOME_NOVOS = 'Computadores novos';
++
++function rotulo(iso: string) {
++  const d = dataIso(iso);
++  const data = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
++  return props.dias <= 7 ? `${SEMANA_CURTA[d.getDay()]}\n${data}` : data;
++}
++
++const media = computed(() => {
++  if (props.serie.length === 0) return 0;
++  return props.serie.reduce((s, d) => s + d.atendimentos, 0) / props.serie.length;
+ });
+ 
+-const { domRef, updateOptions } = useEcharts(() => ({
+-  title: {
+-    text: $t('page.home.oneWeek')
+-  },
+-  tooltip: {
+-    trigger: 'axis',
+-    axisPointer: {
+-      type: 'cross',
+-      label: {
+-        backgroundColor: '#6a7985'
++function opcoes() {
++  const cor = themeStore.themeColor;
++  const ultimo = props.serie.length - 1;
++  return {
++    tooltip: {
++      trigger: 'axis' as const,
++      axisPointer: { type: 'shadow' as const },
++      formatter: (itens: any) => {
++        const lista = Array.isArray(itens) ? itens : [itens];
++        if (lista.length === 0) return '';
++        const d = props.serie[lista[0].dataIndex];
++        if (!d) return '';
++        const titulo = dataIso(d.dia).toLocaleDateString('pt-BR', {
++          weekday: 'long',
++          day: '2-digit',
++          month: '2-digit'
++        });
++        return [
++          `<b>${titulo}</b>`,
++          `${lista.find((i: any) => i.seriesName === NOME_ATEND)?.marker ?? ''} ${NOME_ATEND}: <b>${d.atendimentos}</b>`,
++          `&nbsp;&nbsp;&nbsp;&nbsp;${horasTexto(d.horas)} de acesso · ${d.tecnicos} ${d.tecnicos === 1 ? 'técnico' : 'técnicos'}`,
++          `${lista.find((i: any) => i.seriesName === NOME_NOVOS)?.marker ?? ''} ${NOME_NOVOS}: <b>${d.novos}</b>`
++        ].join('<br/>');
+       }
+-    }
+-  },
+-  legend: {
+-    data: [$t('page.home.userCount'), $t('page.home.deviceCount')]
+-  },
+-  grid: {
+-    left: '3%',
+-    right: '4%',
+-    bottom: '3%',
+-    containLabel: true
+-  },
+-  xAxis: [
+-    {
+-      type: 'category',
+-      boundaryGap: false,
+-      data: []
+-    }
+-  ],
+-  yAxis: [
+-    {
+-      type: 'value'
+-    }
+-  ],
+-  series: [
+-    {
+-      color: '#8e9dff',
+-      smooth: true,
+-      stack: 'Total',
+-      areaStyle: {
+-        color: {
+-          type: 'linear',
+-          x: 0,
+-          y: 0,
+-          x2: 0,
+-          y2: 1,
+-          colorStops: [
+-            {
+-              offset: 0.25,
+-              color: '#8e9dff'
+-            },
+-            {
+-              offset: 1,
+-              color: '#fff'
+-            }
+-          ]
+-        }
+-      },
+-      emphasis: {
+-        focus: 'series'
+-      },
+-      name: $t('page.home.userCount'),
+-      type: 'line',
+-      data: []
+     },
+-    {
+-      name: $t('page.home.deviceCount'),
+-      type: 'line',
+-      data: []
+-    }
+-  ]
+-}));
+-
+-async function fetchChartsData() {
+-  const line = await fetchLineCharts();
+-  updateOptions(opt => {
+-    opt.xAxis = [
++    legend: { top: 0, right: 0, icon: 'circle', data: [NOME_ATEND, NOME_NOVOS] },
++    grid: { left: 4, right: 12, top: 40, bottom: 4, containLabel: true },
++    xAxis: [
+       {
+-        type: 'category',
+-        boundaryGap: false,
+-        data: line.data?.xAxis as []
++        type: 'category' as const,
++        axisTick: { show: false },
++        axisLabel: { formatter: (v: string) => rotulo(v), lineHeight: 15, hideOverlap: true },
++        data: props.serie.map(s => s.dia)
+       }
+-    ];
+-    opt.series = [
++    ],
++    yAxis: [{ type: 'value' as const, minInterval: 1, splitLine: { lineStyle: { type: 'dashed' as const, opacity: 0.35 } } }],
++    series: [
+       {
+-        color: '#8e9dff',
+-        name: $t('page.home.userCount'),
+-        type: 'line',
+-        smooth: true,
+-        stack: 'Total',
+-        areaStyle: {
+-          color: {
+-            type: 'linear',
+-            x: 0,
+-            y: 0,
+-            x2: 0,
+-            y2: 1,
+-            colorStops: [
+-              {
+-                offset: 0.25,
+-                color: '#8e9dff'
++        name: NOME_ATEND,
++        type: 'bar' as const,
++        color: cor,
++        barMaxWidth: props.dias <= 7 ? 34 : 16,
++        itemStyle: { borderRadius: [4, 4, 0, 0] },
++        emphasis: { focus: 'series' as const },
++        // hoje inteiro e os outros dias um pouco mais claros
++        data: props.serie.map((s, i) => ({ value: s.atendimentos, itemStyle: { opacity: i === ultimo ? 1 : 0.72 } })),
++        markLine: media.value
++          ? {
++              silent: true,
++              symbol: 'none',
++              lineStyle: { type: 'dashed' as const, color: cor, opacity: 0.8 },
++              label: {
++                position: 'insideEndTop' as const,
++                formatter: `média ${media.value.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}`
+               },
+-              {
+-                offset: 1,
+-                color: '#fff'
+-              }
+-            ]
+-          }
+-        },
+-        emphasis: {
+-          focus: 'series'
+-        },
+-        data: line.data?.users as []
++              data: [{ yAxis: Math.round(media.value * 10) / 10 }]
++            }
++          : undefined
+       },
+       {
+-        color: '#26deca',
+-        name: $t('page.home.deviceCount'),
+-        type: 'line',
+-        smooth: true,
+-        stack: 'Total',
+-        areaStyle: {
+-          color: {
+-            type: 'linear',
+-            x: 0,
+-            y: 0,
+-            x2: 0,
+-            y2: 1,
+-            colorStops: [
+-              {
+-                offset: 0.25,
+-                color: '#26deca'
+-              },
+-              {
+-                offset: 1,
+-                color: '#fff'
+-              }
+-            ]
+-          }
+-        },
+-        emphasis: {
+-          focus: 'series'
+-        },
+-        data: line.data?.peer as []
++        name: NOME_NOVOS,
++        type: 'line' as const,
++        color: corNovos,
++        smooth: 0.25,
++        smoothMonotone: 'x' as const,
++        symbol: 'circle',
++        symbolSize: 7,
++        lineStyle: { width: 2 },
++        emphasis: { focus: 'series' as const },
++        data: props.serie.map(s => s.novos)
+       }
+-    ];
+-    return opt;
+-  });
++    ]
++  };
+ }
+ 
+-async function init() {
+-  fetchChartsData();
+-}
++const { domRef, updateOptions } = useEcharts(() => opcoes() as any);
++
++watch(
++  () => [props.serie, props.dias, themeStore.themeColor],
++  () => updateOptions(() => opcoes() as any),
++  { deep: true }
++);
+ 
+-// init
+-init();
++const total = computed(() => props.periodo?.atendimentos ?? 0);
+ </script>
+ 
+ <template>
+-  <NCard :bordered="false" class="card-wrapper">
+-    <div ref="domRef" class="h-360px overflow-hidden"></div>
+-  </NCard>
++  <div>
++    <div class="mb-8px flex flex-wrap items-baseline justify-between gap-8px">
++      <h3 class="text-16px font-semibold">Atendimentos por dia</h3>
++      <span v-if="periodo" class="text-13px opacity-70">
++        {{ total }} em {{ dias }} dias · {{ horasTexto(periodo.horas) }} de acesso · {{ periodo.clientes }} clientes
++      </span>
++    </div>
++    <div ref="domRef" class="h-320px overflow-hidden"></div>
++  </div>
+ </template>
+ 
+ <style scoped></style>
+diff --git a/soybean-admin/src/views/home/modules/pie-chart.vue b/soybean-admin/src/views/home/modules/pie-chart.vue
+index 1124590..0112b30 100644
+--- a/soybean-admin/src/views/home/modules/pie-chart.vue
++++ b/soybean-admin/src/views/home/modules/pie-chart.vue
+@@ -1,4 +1,6 @@
+ <script setup lang="ts">
++import { ref, watch } from 'vue';
++import { useElementSize } from '@vueuse/core';
+ import { $t } from '@/locales';
+ import { useEcharts } from '@/hooks/common/echarts';
+ import { fetchPieCharts } from '@/service/api/home';
+@@ -7,79 +9,145 @@ defineOptions({
+   name: 'PieChart'
+ });
+ 
++// CadenaTech: com 16 sistemas, as fatias pequenas viravam riscos, os nomes saiam cortados para fora do quadro e a
++// legenda ficava por cima da rosca; a borda branca riscava o modo escuro. Agora: os 7 mais usados e o resto em
++// "Outros", legenda a direita com a quantidade, o total no meio e espaco entre as fatias (sem borda).
++const MAXIMO = 7;
++const NOME_OUTROS = 'Outros';
++
++function agrupar(lista: Api.Home.PieChart[]) {
++  const ordenada = [...lista].sort((a, b) => b.value - a.value);
++  if (ordenada.length <= MAXIMO + 1) return { fatias: ordenada, outros: [] as Api.Home.PieChart[] };
++  const outros = ordenada.slice(MAXIMO);
++  return {
++    fatias: [...ordenada.slice(0, MAXIMO), { name: NOME_OUTROS, value: outros.reduce((s, o) => s + o.value, 0) }],
++    outros
++  };
++}
++
++let detalheOutros: Api.Home.PieChart[] = [];
++let quantidades: Record<string, number> = {};
++let fatiasAtuais: Api.Home.PieChart[] = [];
++
++// Quadro largo: rosca a esquerda e legenda a direita. Estreito (celular, janela pequena): rosca em cima e legenda
++// embaixo, em uma linha que rola
++const estreito = ref(false);
++const largura = ref(0);
++function disposicao() {
++  if (estreito.value) return { x: '50%', y: '42%', raio: ['36%', '56%'], topoTotal: '35%' };
++  // rosca centralizada no espaco que sobra a esquerda da legenda (cerca de 220 px)
++  const x = Math.max(140, Math.round((largura.value - 220) / 2));
++  return { x, y: '50%', raio: ['50%', '76%'], topoTotal: '43%' };
++}
++function legenda() {
++  return estreito.value
++    ? { orient: 'horizontal' as const, left: 'center', bottom: 0 }
++    : { orient: 'vertical' as const, right: 8, top: 'middle' };
++}
++
++function serie(dados: Api.Home.PieChart[]) {
++  const d = disposicao();
++  return {
++    name: $t('page.home.operatingSystem'),
++    type: 'pie' as const,
++    center: [d.x, d.y],
++    radius: d.raio,
++    padAngle: 1.5,
++    minAngle: 3,
++    itemStyle: { borderRadius: 4 },
++    label: { show: false },
++    labelLine: { show: false },
++    emphasis: { scaleSize: 4 },
++    data: dados
++  };
++}
++
++function titulos(total: number) {
++  const d = disposicao();
++  return [
++    {
++      text: total > 0 ? String(total) : '',
++      subtext: total > 0 ? 'computadores' : '',
++      left: d.x,
++      top: d.topoTotal,
++      textAlign: 'center' as const,
++      itemGap: 2,
++      textStyle: { fontSize: 22, fontWeight: 600 as const },
++      subtextStyle: { fontSize: 12 }
++    }
++  ];
++}
++
+ const { domRef, updateOptions } = useEcharts(() => ({
+-  title: {
+-    text: $t('page.home.operatingSystem'),
+-    left: 'center'
+-  },
++  title: titulos(0),
+   tooltip: {
+-    trigger: 'item'
++    trigger: 'item',
++    formatter: (p: any) => {
++      const linhas = [`${p.marker} ${p.name}: <b>${p.value}</b> (${p.percent}%)`];
++      if (p.name === NOME_OUTROS) {
++        for (const o of detalheOutros) linhas.push(`&nbsp;&nbsp;&nbsp;${o.name}: ${o.value}`);
++      }
++      return linhas.join('<br/>');
++    }
+   },
+   legend: {
+-    bottom: '1%',
+-    left: 'center',
+-    itemStyle: {
+-      borderWidth: 0
+-    }
++    type: 'scroll',
++    ...legenda(),
++    itemGap: 10,
++    icon: 'circle',
++    formatter: (nome: string) => `${nome}  {q|${quantidades[nome] ?? ''}}`,
++    textStyle: {
++      width: 170,
++      overflow: 'truncate',
++      rich: { q: { fontWeight: 600 } }
++    },
++    tooltip: { show: true }
+   },
+-  series: [
+-    {
+-      name: $t('page.home.operatingSystem'),
+-      type: 'pie',
+-      radius: ['45%', '75%'],
+-      avoidLabelOverlap: false,
+-      itemStyle: {
+-        borderRadius: 10,
+-        borderColor: '#fff',
+-        borderWidth: 1
+-      },
+-      emphasis: {
+-        label: {
+-          show: true,
+-          fontSize: '12'
+-        }
+-      },
+-      data: []
+-    }
+-  ]
++  series: [serie([])]
+ }));
+-async function fetchChartsData() {
+-  const pie = await fetchPieCharts();
++
++function redesenhar() {
++  const total = fatiasAtuais.reduce((s, f) => s + f.value, 0);
+   updateOptions(opt => {
+-    opt.series = [
+-      {
+-        name: $t('page.home.operatingSystem'),
+-        type: 'pie',
+-        radius: ['45%', '75%'],
+-        avoidLabelOverlap: false,
+-        itemStyle: {
+-          borderRadius: 10,
+-          borderColor: '#fff',
+-          borderWidth: 1
+-        },
+-        emphasis: {
+-          label: {
+-            show: true,
+-            fontSize: '12'
+-          }
+-        },
+-        data: pie.data as []
+-      }
+-    ];
++    opt.title = titulos(total);
++    // troca a disposicao da legenda sem herdar left/right/top/bottom da anterior
++    const anterior = { ...(opt.legend as Record<string, unknown>) };
++    for (const k of ['left', 'right', 'top', 'bottom', 'orient']) delete anterior[k];
++    opt.legend = { ...anterior, ...legenda() };
++    opt.series = [serie(fatiasAtuais)];
+     return opt;
+   });
+ }
+-async function init() {
+-  fetchChartsData();
++
++async function fetchChartsData() {
++  const pie = await fetchPieCharts();
++  const { fatias, outros } = agrupar(pie.data || []);
++  detalheOutros = outros;
++  quantidades = Object.fromEntries(fatias.map(f => [f.name, f.value]));
++  fatiasAtuais = fatias;
++  redesenhar();
+ }
+-// init
+-init();
++
++const { width } = useElementSize(domRef);
++watch(width, w => {
++  if (w <= 0) return;
++  const agora = w < 500;
++  const mudouPosicao = !agora && Math.abs(w - largura.value) >= 20;
++  largura.value = w;
++  if (agora !== estreito.value || mudouPosicao) {
++    estreito.value = agora;
++    redesenhar();
++  }
++});
++
++fetchChartsData();
+ </script>
+ 
+ <template>
+-  <NCard :bordered="false" class="card-wrapper">
+-    <div ref="domRef" class="h-360px overflow-hidden"></div>
+-  </NCard>
++  <div>
++    <h3 class="mb-8px text-16px font-semibold">{{ $t('page.home.operatingSystem') }}</h3>
++    <div ref="domRef" class="h-300px overflow-hidden"></div>
++  </div>
+ </template>
+ 
+ <style scoped></style>
+diff --git a/soybean-admin/src/views/home/modules/card-data.vue b/soybean-admin/src/views/home/modules/card-data.vue
+index bf809dd..1eeade9 100644
+--- a/soybean-admin/src/views/home/modules/card-data.vue
++++ b/soybean-admin/src/views/home/modules/card-data.vue
+@@ -112,7 +112,7 @@ onMounted(async () => {
+               :prefix="item.unit"
+               :start-value="1"
+               :end-value="item.value"
+-              class="text-30px text-white dark:text-dark"
++              class="text-30px text-white"
+             />
+           </div>
+         </GradientBg>
+diff --git a/soybean-admin/src/hooks/common/echarts.ts b/soybean-admin/src/hooks/common/echarts.ts
+index db27312..ffe42f1 100644
+--- a/soybean-admin/src/hooks/common/echarts.ts
++++ b/soybean-admin/src/hooks/common/echarts.ts
+@@ -14,6 +14,7 @@ import {
+   DatasetComponent,
+   GridComponent,
+   LegendComponent,
++  MarkLineComponent,
+   TitleComponent,
+   ToolboxComponent,
+   TooltipComponent,
+@@ -53,6 +54,8 @@ echarts.use([
+   LegendComponent,
+   TooltipComponent,
+   GridComponent,
++  // CadenaTech: linha da media no grafico de atendimentos por dia da tela Inicio
++  MarkLineComponent,
+   DatasetComponent,
+   TransformComponent,
+   ToolboxComponent,
+@@ -92,6 +95,7 @@ export function useEcharts<T extends ECOption>(optionsFactory: () => T, hooks: C
+ 
+   let chart: echarts.ECharts | null = null;
+   const chartOptions: T = optionsFactory();
++  let dadosPendentes = false;
+ 
+   const {
+     onRender = instance => {
+@@ -131,7 +135,13 @@ export function useEcharts<T extends ECOption>(optionsFactory: () => T, hooks: C
+    * @param callback callback function
+    */
+   async function updateOptions(callback: (opts: T, optsFactory: () => T) => ECOption = () => chartOptions) {
+-    if (!isRendered()) return;
++    // CadenaTech: os dados chegavam antes do grafico existir (pagina recarregada, quadro ainda sem tamanho) e
++    // eram descartados: o grafico ficava em "loading" para sempre. Agora ficam guardados e o render os usa.
++    if (!isRendered()) {
++      Object.assign(chartOptions, callback(chartOptions, optionsFactory));
++      dadosPendentes = true;
++      return;
++    }
+ 
+     const updatedOpts = callback(chartOptions, optionsFactory);
+ 
+@@ -162,6 +172,11 @@ export function useEcharts<T extends ECOption>(optionsFactory: () => T, hooks: C
+       chart.setOption({ ...chartOptions, backgroundColor: 'transparent' });
+ 
+       await onRender?.(chart);
++
++      if (dadosPendentes) {
++        dadosPendentes = false;
++        await onUpdated?.(chart);
++      }
+     }
+   }
+ 
+diff --git a/backend/app/controller/admin/cadena_inicio.go b/backend/app/controller/admin/cadena_inicio.go
+new file mode 100644
+index 0000000..c2daedc
+--- /dev/null
++++ b/backend/app/controller/admin/cadena_inicio.go
+@@ -0,0 +1,272 @@
++package admin
++
++import (
++	"sort"
++	"strconv"
++	"strings"
++	"time"
++
++	"rustdesk-api-server-pro/app/cadenabi"
++	"rustdesk-api-server-pro/app/gravacoes"
++	"rustdesk-api-server-pro/app/model"
++	"rustdesk-api-server-pro/config"
++
++	"github.com/kataras/iris/v12"
++	"github.com/kataras/iris/v12/mvc"
++)
++
++// CadenaTech: tela Inicio do painel, num pedido so (GET /admin/dashboard/resumo?dias=7|30):
++//   - agora: computadores online e acessos em andamento, com os tecnicos conectados;
++//   - hoje: atendimentos, tecnicos, clientes e horas, comparados com o mesmo dia da semana passada ate a mesma hora;
++//   - serie: atendimentos, horas e computadores novos por dia (7 ou 30 dias);
++//   - ranking dos tecnicos e clientes mais atendidos no periodo;
++//   - mapa dia da semana x hora dos ultimos 30 dias;
++//   - versoes do Cliente instaladas;
++//   - ultimos atendimentos, com o link da gravacao.
++// Atendimento segue a regra do B.I. (app/cadenabi): acesso com tecnico, sem os computadores internos.
++
++type inicioContagem struct {
++	Atendimentos int     `json:"atendimentos"`
++	Tecnicos     int     `json:"tecnicos"`
++	Clientes     int     `json:"clientes"`
++	Horas        float64 `json:"horas"`
++}
++
++func contar(lista []cadenabi.Acesso) inicioContagem {
++	tecnicos, clientes := map[string]bool{}, map[string]bool{}
++	var seg int64
++	for _, a := range lista {
++		tecnicos[a.ChaveTecnico] = true
++		clientes[a.Cliente] = true
++		seg += a.Segundos
++	}
++	return inicioContagem{Atendimentos: len(lista), Tecnicos: len(tecnicos), Clientes: len(clientes), Horas: horas(seg)}
++}
++
++// compara "1.5.3" com "1.5.10" por partes numericas
++func versaoMaior(a, b string) bool {
++	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
++	for i := 0; i < len(pa) || i < len(pb); i++ {
++		var x, y int
++		if i < len(pa) {
++			x, _ = strconv.Atoi(strings.TrimSpace(pa[i]))
++		}
++		if i < len(pb) {
++			y, _ = strconv.Atoi(strings.TrimSpace(pb[i]))
++		}
++		if x != y {
++			return x > y
++		}
++	}
++	return false
++}
++
++func (c *DashboardController) GetDashboardResumo() mvc.Result {
++	dias := c.Ctx.URLParamIntDefault("dias", 7)
++	if dias != 30 {
++		dias = 7
++	}
++	agora := time.Now()
++	hoje := time.Date(agora.Year(), agora.Month(), agora.Day(), 0, 0, 0, 0, time.Local)
++	inicio30 := hoje.AddDate(0, 0, -29)
++
++	d, err := cadenabi.Carregar(c.Db, cadenabi.Filtro{Inicio: inicio30.Format("2006-01-02"), Fim: hoje.Format("2006-01-02")}, false)
++	if err != nil {
++		return c.Error(nil, err.Error())
++	}
++
++	// ---- agora
++	total, _ := c.Db.Count(&model.Device{})
++	online, _ := c.Db.Where("is_online = ?", true).Count(&model.Device{})
++	emAndamento := make([]iris.Map, 0)
++	conectados := map[string]bool{}
++	nomesConectados := make([]string, 0)
++	for i := len(d.Acessos) - 1; i >= 0; i-- {
++		a := d.Acessos[i]
++		// aberto ha mais de 12 h e queda do Cliente, nao acesso em andamento (mesma regra de Acessos agora)
++		if !a.Aberto || agora.Sub(a.Inicio) > 12*time.Hour {
++			continue
++		}
++		emAndamento = append(emAndamento, iris.Map{
++			"tecnico": a.Tecnico, "cliente": a.ClienteNome, "minutos": int(agora.Sub(a.Inicio).Minutes()),
++		})
++		if !conectados[a.ChaveTecnico] {
++			conectados[a.ChaveTecnico] = true
++			nomesConectados = append(nomesConectados, a.Tecnico)
++		}
++	}
++
++	// ---- hoje x mesmo dia da semana passada ate a mesma hora
++	semanaPassada := hoje.AddDate(0, 0, -7)
++	mesmaHora := semanaPassada.Add(agora.Sub(hoje))
++	var deHoje, ateAgoraSemanaPassada, diaTodoSemanaPassada []cadenabi.Acesso
++	for _, a := range d.Acessos {
++		switch {
++		case !a.Inicio.Before(hoje):
++			deHoje = append(deHoje, a)
++		case !a.Inicio.Before(semanaPassada) && a.Inicio.Before(semanaPassada.AddDate(0, 0, 1)):
++			diaTodoSemanaPassada = append(diaTodoSemanaPassada, a)
++			if a.Inicio.Before(mesmaHora) {
++				ateAgoraSemanaPassada = append(ateAgoraSemanaPassada, a)
++			}
++		}
++	}
++
++	// ---- periodo (7 ou 30 dias)
++	inicioPeriodo := hoje.AddDate(0, 0, -(dias - 1))
++	var periodo []cadenabi.Acesso
++	for _, a := range d.Acessos {
++		if !a.Inicio.Before(inicioPeriodo) {
++			periodo = append(periodo, a)
++		}
++	}
++	var datas []struct {
++		CreatedAt time.Time `xorm:"'created_at'"`
++	}
++	_ = c.Db.Table(&model.Device{}).Cols("created_at").Where("created_at >= ?", inicioPeriodo.Format(config.TimeFormat)).Find(&datas)
++	novosPorDia := map[string]int{}
++	for _, n := range datas {
++		novosPorDia[n.CreatedAt.Format("2006-01-02")]++
++	}
++	porDia := map[string][]cadenabi.Acesso{}
++	for _, a := range periodo {
++		k := a.Inicio.Format("2006-01-02")
++		porDia[k] = append(porDia[k], a)
++	}
++	serie := make([]iris.Map, 0, dias)
++	for i := 0; i < dias; i++ {
++		k := inicioPeriodo.AddDate(0, 0, i).Format("2006-01-02")
++		cont := contar(porDia[k])
++		serie = append(serie, iris.Map{"dia": k, "atendimentos": cont.Atendimentos, "horas": cont.Horas,
++			"tecnicos": cont.Tecnicos, "novos": novosPorDia[k]})
++	}
++
++	// ---- ranking dos tecnicos e clientes do periodo
++	type linha struct {
++		chave, nome, extra string
++		semConta           bool
++		lista              []cadenabi.Acesso
++	}
++	agrupar := func(chave func(cadenabi.Acesso) (string, string, string, bool)) []*linha {
++		m := map[string]*linha{}
++		for _, a := range periodo {
++			k, nome, extra, semConta := chave(a)
++			if m[k] == nil {
++				m[k] = &linha{chave: k, nome: nome, extra: extra, semConta: semConta}
++			}
++			m[k].lista = append(m[k].lista, a)
++		}
++		l := make([]*linha, 0, len(m))
++		for _, v := range m {
++			l = append(l, v)
++		}
++		sort.Slice(l, func(i, j int) bool {
++			if len(l[i].lista) != len(l[j].lista) {
++				return len(l[i].lista) > len(l[j].lista)
++			}
++			return l[i].nome < l[j].nome
++		})
++		return l
++	}
++	tecnicos := make([]iris.Map, 0)
++	for _, l := range agrupar(func(a cadenabi.Acesso) (string, string, string, bool) {
++		return a.ChaveTecnico, a.Tecnico, "", a.Conta == 0
++	}) {
++		cont := contar(l.lista)
++		tecnicos = append(tecnicos, iris.Map{"chave": l.chave, "nome": l.nome, "sem_conta": l.semConta,
++			"atendimentos": cont.Atendimentos, "clientes": cont.Clientes, "horas": cont.Horas})
++	}
++	clientes := make([]iris.Map, 0)
++	for i, l := range agrupar(func(a cadenabi.Acesso) (string, string, string, bool) {
++		nome := a.ClienteNome
++		if nome == "" {
++			nome = a.Cliente
++		}
++		return a.Cliente, nome, a.Empresa, false
++	}) {
++		if i >= 6 {
++			break
++		}
++		cont := contar(l.lista)
++		clientes = append(clientes, iris.Map{"id": l.chave, "nome": l.nome, "empresa": l.extra,
++			"atendimentos": cont.Atendimentos, "horas": cont.Horas, "tecnicos": cont.Tecnicos})
++	}
++
++	// ---- mapa dia da semana (segunda = 0) x hora, 30 dias
++	mapa := make([][]int, 7)
++	for i := range mapa {
++		mapa[i] = make([]int, 24)
++	}
++	for _, a := range d.Acessos {
++		mapa[(int(a.Inicio.Weekday())+6)%7][a.Inicio.Hour()]++
++	}
++
++	// ---- versoes do Cliente
++	var dispositivos []struct {
++		Version  string `xorm:"'version'"`
++		IsOnline bool   `xorm:"'is_online'"`
++	}
++	_ = c.Db.Table(&model.Device{}).Cols("version", "is_online").Find(&dispositivos)
++	porVersao := map[string][2]int{}
++	ultima := ""
++	for _, v := range dispositivos {
++		nome := strings.TrimSpace(v.Version)
++		if nome == "" {
++			nome = "desconhecida"
++		} else if ultima == "" || versaoMaior(nome, ultima) {
++			ultima = nome
++		}
++		q := porVersao[nome]
++		q[0]++
++		if v.IsOnline {
++			q[1]++
++		}
++		porVersao[nome] = q
++	}
++	versoes := make([]iris.Map, 0, len(porVersao))
++	for nome, q := range porVersao {
++		versoes = append(versoes, iris.Map{"versao": nome, "computadores": q[0], "online": q[1], "ultima": nome == ultima})
++	}
++	sort.Slice(versoes, func(i, j int) bool {
++		return versoes[i]["computadores"].(int) > versoes[j]["computadores"].(int)
++	})
++
++	// ---- ultimos atendimentos (com a gravacao, se houver)
++	ultimos := make([]iris.Map, 0, 8)
++	var todasGravacoes []gravacoes.Gravacao
++	if len(d.Acessos) > 0 {
++		todasGravacoes = gravacoes.Listar()
++	}
++	tipos := map[int]string{0: "Controle", 1: "Arquivos", 2: "Túnel", 3: "Câmera", 4: "Terminal"}
++	for i := len(d.Acessos) - 1; i >= 0 && len(ultimos) < 8; i-- {
++		a := d.Acessos[i]
++		video := ""
++		if g := gravacoes.DoAcesso(todasGravacoes, a.Cliente, a.Inicio, a.Fim); len(g) > 0 {
++			video = gravacoes.Link(g[0].Nome)
++		}
++		ultimos = append(ultimos, iris.Map{
++			"id": a.Id, "inicio": a.Inicio.Format(config.TimeFormat), "aberto": a.Aberto, "segundos": a.Segundos,
++			"tecnico": a.Tecnico, "cliente": a.Cliente, "cliente_nome": a.ClienteNome, "empresa": a.Empresa,
++			"tipo": tipos[a.Tipo], "gravacao": video,
++		})
++	}
++
++	return c.Success(iris.Map{
++		"gerado": agora.Format(config.TimeFormat),
++		"dias":   dias,
++		"agora": iris.Map{
++			"online": online, "computadores": total, "em_andamento": emAndamento, "tecnicos_conectados": nomesConectados,
++		},
++		"hoje":                     contar(deHoje),
++		"semana_passada_ate_agora": contar(ateAgoraSemanaPassada),
++		"semana_passada_dia_todo":  contar(diaTodoSemanaPassada),
++		"periodo":                  contar(periodo),
++		"serie":                    serie,
++		"tecnicos":                 tecnicos,
++		"clientes":                 clientes,
++		"mapa":                     mapa,
++		"versoes":                  versoes,
++		"ultima_versao":            ultima,
++		"ultimos":                  ultimos,
++	}, "ok")
++}
+diff --git a/soybean-admin/src/views/home/modules/cadena-inicio.vue b/soybean-admin/src/views/home/modules/cadena-inicio.vue
+new file mode 100644
+index 0000000..f73b5b3
+--- /dev/null
++++ b/soybean-admin/src/views/home/modules/cadena-inicio.vue
+@@ -0,0 +1,388 @@
++<script setup lang="ts">
++// CadenaTech: tela Inicio do painel. Um pedido so a API (GET /admin/dashboard/resumo), repetido a cada minuto:
++// saudacao com o resumo do dia, 4 indicadores (hoje x mesmo dia da semana passada, acessos em andamento,
++// computadores online e horas), atendimentos por dia, ranking dos tecnicos, ultimos atendimentos, horarios de
++// pico, sistemas, versoes do Cliente e clientes mais atendidos. Atendimento segue a regra do B.I.
++import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
++import { useRouter } from 'vue-router';
++import { useAuthStore } from '@/store/modules/auth';
++import { type CadenaInicioResumo, fetchInicioResumo } from '@/service/api/cadena';
++import LineChart from './line-chart.vue';
++import PieChart from './pie-chart.vue';
++import InicioTecnicos from './cadena-inicio-tecnicos.vue';
++import InicioUltimos from './cadena-inicio-ultimos.vue';
++import InicioMapa from './cadena-inicio-mapa.vue';
++import InicioVersoes from './cadena-inicio-versoes.vue';
++import InicioClientes from './cadena-inicio-clientes.vue';
++import { SEMANA_CURTA, horasTexto } from './cadena-inicio-util';
++
++defineOptions({ name: 'CadenaInicio' });
++
++const authStore = useAuthStore();
++const router = useRouter();
++
++const CHAVE_DIAS = 'cadena-inicio-dias';
++function diasSalvos(): 7 | 30 {
++  try {
++    return localStorage.getItem(CHAVE_DIAS) === '30' ? 30 : 7;
++  } catch {
++    return 7;
++  }
++}
++const dias = ref<7 | 30>(diasSalvos());
++const resumo = ref<CadenaInicioResumo | null>(null);
++const carregando = ref(false);
++
++async function carregar() {
++  carregando.value = true;
++  const r = await fetchInicioResumo(dias.value);
++  carregando.value = false;
++  if (!r.error && r.data) resumo.value = r.data;
++}
++
++let relogio: number | undefined;
++onMounted(() => {
++  carregar();
++  relogio = window.setInterval(carregar, 60_000);
++});
++onBeforeUnmount(() => window.clearInterval(relogio));
++watch(dias, v => {
++  try {
++    localStorage.setItem(CHAVE_DIAS, String(v));
++  } catch {
++    // sem armazenamento: so nao lembra a escolha
++  }
++  carregar();
++});
++
++// ---------------------------------------------------------------- cabecalho
++
++const saudacao = computed(() => {
++  const h = new Date().getHours();
++  if (h < 12) return 'Bom dia';
++  if (h < 18) return 'Boa tarde';
++  return 'Boa noite';
++});
++const hojeExtenso = (() => {
++  const s = new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
++  return s.charAt(0).toUpperCase() + s.slice(1);
++})();
++const atualizado = computed(() => resumo.value?.gerado.slice(11, 16) ?? '');
++
++const frase = computed(() => {
++  const r = resumo.value;
++  if (!r) return '';
++  const h = r.hoje;
++  if (h.atendimentos === 0) return 'Nenhum atendimento hoje até agora.';
++  const plural = (n: number, s: string, p: string) => `${n} ${n === 1 ? s : p}`;
++  return `Hoje: ${plural(h.atendimentos, 'atendimento', 'atendimentos')} de ${plural(h.tecnicos, 'técnico', 'técnicos')} em ${plural(h.clientes, 'cliente', 'clientes')}.`;
++});
++
++// ---------------------------------------------------------------- indicadores
++
++interface Cartao {
++  chave: string;
++  titulo: string;
++  icone: string;
++  cor: [string, string];
++  valor: string;
++  complemento?: string;
++  rodape: string;
++  delta?: { texto: string; sobe: boolean | null };
++  serie?: number[];
++  progresso?: number;
++  aoVivo?: boolean;
++  ir?: () => void;
++}
++
++const nomeDiaPassado = computed(() => `${SEMANA_CURTA[new Date().getDay()]}. passada`);
++
++const cartoes = computed<Cartao[]>(() => {
++  const r = resumo.value;
++  const hoje = r?.hoje ?? { atendimentos: 0, tecnicos: 0, clientes: 0, horas: 0 };
++  const antes = r?.semana_passada_ate_agora.atendimentos ?? 0;
++  const dif = hoje.atendimentos - antes;
++  const andamento = r?.agora.em_andamento.length ?? 0;
++  const conectados = r?.agora.tecnicos_conectados ?? [];
++  const online = r?.agora.online ?? 0;
++  const total = r?.agora.computadores ?? 0;
++  const pct = total > 0 ? Math.round((online / total) * 100) : 0;
++  const nomes =
++    conectados.length === 0
++      ? 'Nenhum técnico conectado'
++      : conectados.length <= 2
++        ? conectados.join(' e ')
++        : `${conectados.slice(0, 2).join(', ')} e mais ${conectados.length - 2}`;
++  return [
++    {
++      chave: 'hoje',
++      titulo: 'Atendimentos hoje',
++      icone: 'mdi:headset',
++      cor: ['#ec4786', '#b955a4'],
++      valor: String(hoje.atendimentos),
++      delta: r
++        ? {
++            texto: dif === 0 ? '= 0' : `${dif > 0 ? '▲' : '▼'} ${Math.abs(dif)}`,
++            sobe: dif === 0 ? null : dif > 0
++          }
++        : undefined,
++      rodape: `vs. ${nomeDiaPassado.value} até esta hora (${antes})`,
++      serie: r?.serie.map(s => s.atendimentos),
++      ir: () => router.push({ name: 'bi' })
++    },
++    {
++      chave: 'agora',
++      titulo: 'Em andamento agora',
++      icone: 'mdi:remote-desktop',
++      cor: ['#865ec0', '#5144b4'],
++      valor: String(andamento),
++      complemento: andamento === 1 ? 'acesso' : 'acessos',
++      rodape: nomes,
++      aoVivo: andamento > 0,
++      ir: () => router.push({ name: 'connections' })
++    },
++    {
++      chave: 'online',
++      titulo: 'Computadores online',
++      icone: 'fluent:desktop-checkmark-20-regular',
++      cor: ['#56cdf3', '#719de3'],
++      valor: String(online),
++      complemento: `de ${total}`,
++      rodape: `${pct}% conectados agora`,
++      progresso: pct,
++      ir: () => router.push({ name: 'devices' })
++    },
++    {
++      chave: 'horas',
++      titulo: 'Tempo atendendo hoje',
++      icone: 'mdi:timer-outline',
++      cor: ['#fcbc25', '#f68057'],
++      valor: horasTexto(hoje.horas),
++      rodape: `${hoje.tecnicos} ${hoje.tecnicos === 1 ? 'técnico' : 'técnicos'} · ${hoje.clientes} ${hoje.clientes === 1 ? 'cliente' : 'clientes'}`,
++      serie: r?.serie.map(s => s.horas)
++    }
++  ];
++});
++
++/** pontos da minilinha (110 x 34) */
++function minilinha(v: number[]) {
++  const w = 110;
++  const h = 34;
++  const max = Math.max(...v, 1);
++  const passo = v.length > 1 ? w / (v.length - 1) : w;
++  const pts = v.map((y, i) => [Math.round(i * passo * 10) / 10, Math.round((h - 3 - (y / max) * (h - 6)) * 10) / 10]);
++  const linha = pts.map(p => p.join(',')).join(' ');
++  return {
++    linha,
++    area: `0,${h} ${linha} ${w},${h}`,
++    ultimo: pts[pts.length - 1]
++  };
++}
++</script>
++
++<template>
++  <NSpace vertical :size="16">
++    <!-- Saudacao, resumo do dia e periodo dos graficos -->
++    <NCard :bordered="false" class="card-wrapper">
++      <div class="flex flex-wrap items-center justify-between gap-16px">
++        <div class="flex items-center gap-16px">
++          <div class="size-64px shrink-0 overflow-hidden rd-1/2">
++            <img src="@/assets/imgs/logo.png" class="size-full" />
++          </div>
++          <div>
++            <h3 class="text-20px font-semibold">{{ saudacao }}, {{ authStore.userInfo.userName }}!</h3>
++            <p class="mt-2px text-14px opacity-70">
++              <span>{{ hojeExtenso }}</span>
++              <template v-if="frase">· {{ frase }}</template>
++            </p>
++          </div>
++        </div>
++        <div class="flex flex-wrap items-center gap-12px">
++          <span v-if="atualizado" class="flex items-center gap-6px text-12px opacity-70">
++            <span class="ponto-vivo"></span>
++            Atualizado às {{ atualizado }}
++          </span>
++          <NButton quaternary circle size="small" :loading="carregando" title="Atualizar agora" @click="carregar">
++            <template #icon><SvgIcon icon="mdi:refresh" /></template>
++          </NButton>
++          <NRadioGroup v-model:value="dias" size="small">
++            <NRadioButton :value="7">7 dias</NRadioButton>
++            <NRadioButton :value="30">30 dias</NRadioButton>
++          </NRadioGroup>
++        </div>
++      </div>
++    </NCard>
++
++    <!-- Indicadores -->
++    <NGrid cols="1 s:2 l:4" responsive="screen" :x-gap="16" :y-gap="16">
++      <NGi v-for="c in cartoes" :key="c.chave">
++        <div
++          class="cartao"
++          :class="{ 'cursor-pointer': c.ir }"
++          :style="{ backgroundImage: `linear-gradient(to bottom right, ${c.cor[0]}, ${c.cor[1]})` }"
++          @click="c.ir?.()"
++        >
++          <div class="flex items-center justify-between">
++            <span class="flex items-center gap-8px text-15px">
++              {{ c.titulo }}
++              <span v-if="c.aoVivo" class="ponto-vivo branco" title="Ao vivo"></span>
++            </span>
++            <SvgIcon :icon="c.icone" class="text-24px opacity-85" />
++          </div>
++          <div class="mt-10px flex items-end justify-between gap-8px">
++            <div class="whitespace-nowrap leading-none">
++              <span class="text-36px font-semibold">{{ resumo ? c.valor : '—' }}</span>
++              <span v-if="c.complemento && resumo" class="ml-6px text-15px opacity-85">{{ c.complemento }}</span>
++            </div>
++            <svg
++              v-if="c.serie && c.serie.length > 1"
++              width="110"
++              height="34"
++              viewBox="0 0 110 34"
++              class="shrink-0 overflow-visible"
++              aria-hidden="true"
++            >
++              <polygon :points="minilinha(c.serie).area" fill="rgba(255,255,255,0.18)" />
++              <polyline
++                :points="minilinha(c.serie).linha"
++                fill="none"
++                stroke="#fff"
++                stroke-width="2"
++                stroke-linejoin="round"
++                stroke-linecap="round"
++              />
++              <circle :cx="minilinha(c.serie).ultimo[0]" :cy="minilinha(c.serie).ultimo[1]" r="3" fill="#fff" />
++            </svg>
++          </div>
++          <div v-if="c.progresso !== undefined" class="barra mt-10px">
++            <div :style="{ width: `${c.progresso}%` }"></div>
++          </div>
++          <div class="mt-10px flex items-center gap-8px text-12.5px">
++            <span
++              v-if="c.delta"
++              class="pilula"
++              :title="c.delta.sobe === null ? 'Igual' : c.delta.sobe ? 'Mais que na semana passada' : 'Menos que na semana passada'"
++            >
++              {{ c.delta.texto }}
++            </span>
++            <span class="truncate opacity-90">{{ c.rodape }}</span>
++          </div>
++        </div>
++      </NGi>
++    </NGrid>
++
++    <!-- Atendimentos por dia e ranking dos tecnicos -->
++    <NGrid :x-gap="16" :y-gap="16" responsive="screen" item-responsive>
++      <NGi span="24 m:15">
++        <NCard :bordered="false" class="card-wrapper h-full">
++          <LineChart :serie="resumo?.serie || []" :dias="dias" :periodo="resumo?.periodo" />
++        </NCard>
++      </NGi>
++      <NGi span="24 m:9">
++        <NCard :bordered="false" class="card-wrapper h-full">
++          <InicioTecnicos :tecnicos="resumo?.tecnicos || []" :dias="dias" :carregado="Boolean(resumo)" />
++        </NCard>
++      </NGi>
++    </NGrid>
++
++    <!-- Ultimos atendimentos e horarios de pico -->
++    <NGrid :x-gap="16" :y-gap="16" responsive="screen" item-responsive>
++      <NGi span="24 m:12">
++        <NCard :bordered="false" class="card-wrapper h-full">
++          <InicioUltimos :ultimos="resumo?.ultimos || []" :carregado="Boolean(resumo)" />
++        </NCard>
++      </NGi>
++      <NGi span="24 m:12">
++        <NCard :bordered="false" class="card-wrapper h-full">
++          <InicioMapa :mapa="resumo?.mapa || []" />
++        </NCard>
++      </NGi>
++    </NGrid>
++
++    <!-- Parque de computadores e clientes -->
++    <NGrid :x-gap="16" :y-gap="16" responsive="screen" item-responsive>
++      <NGi span="24 m:12 l:10">
++        <NCard :bordered="false" class="card-wrapper h-full">
++          <PieChart />
++        </NCard>
++      </NGi>
++      <NGi span="24 m:12 l:7">
++        <NCard :bordered="false" class="card-wrapper h-full">
++          <InicioVersoes :versoes="resumo?.versoes || []" :ultima="resumo?.ultima_versao || ''" />
++        </NCard>
++      </NGi>
++      <NGi span="24 l:7">
++        <NCard :bordered="false" class="card-wrapper h-full">
++          <InicioClientes :clientes="resumo?.clientes || []" :dias="dias" :carregado="Boolean(resumo)" />
++        </NCard>
++      </NGi>
++    </NGrid>
++  </NSpace>
++</template>
++
++<style scoped>
++.cartao {
++  border-radius: 10px;
++  padding: 14px 18px 14px;
++  color: #fff;
++  height: 100%;
++  transition:
++    transform 0.15s ease,
++    box-shadow 0.15s ease;
++}
++.cartao.cursor-pointer:hover {
++  transform: translateY(-2px);
++  box-shadow: 0 8px 20px rgb(0 0 0 / 18%);
++}
++.pilula {
++  flex-shrink: 0;
++  border-radius: 999px;
++  padding: 1px 8px;
++  font-weight: 600;
++  background: rgb(255 255 255 / 22%);
++}
++.barra {
++  height: 6px;
++  border-radius: 999px;
++  background: rgb(255 255 255 / 25%);
++  overflow: hidden;
++}
++.barra > div {
++  height: 100%;
++  border-radius: 999px;
++  background: #fff;
++  transition: width 0.6s ease;
++}
++.ponto-vivo {
++  display: inline-block;
++  width: 8px;
++  height: 8px;
++  border-radius: 50%;
++  background: #22c55e;
++  box-shadow: 0 0 0 0 rgb(34 197 94 / 60%);
++  animation: pulsar 2s infinite;
++}
++.ponto-vivo.branco {
++  background: #fff;
++  box-shadow: 0 0 0 0 rgb(255 255 255 / 60%);
++}
++@keyframes pulsar {
++  0% {
++    box-shadow: 0 0 0 0 rgb(34 197 94 / 55%);
++  }
++  70% {
++    box-shadow: 0 0 0 8px rgb(34 197 94 / 0%);
++  }
++  100% {
++    box-shadow: 0 0 0 0 rgb(34 197 94 / 0%);
++  }
++}
++@media (prefers-reduced-motion: reduce) {
++  .ponto-vivo {
++    animation: none;
++  }
++  .cartao {
++    transition: none;
++  }
++}
++</style>
+diff --git a/soybean-admin/src/views/home/modules/cadena-inicio-util.ts b/soybean-admin/src/views/home/modules/cadena-inicio-util.ts
+new file mode 100644
+index 0000000..637f17b
+--- /dev/null
++++ b/soybean-admin/src/views/home/modules/cadena-inicio-util.ts
+@@ -0,0 +1,53 @@
++// CadenaTech: formatos da tela Inicio
++
++export function horasTexto(h: number) {
++  if (!h) return '0 h';
++  if (h < 1) return `${Math.round(h * 60)} min`;
++  return `${h.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} h`;
++}
++
++export function duracao(seg: number) {
++  if (!seg) return '0 min';
++  const h = Math.floor(seg / 3600);
++  const m = Math.floor((seg % 3600) / 60);
++  if (h > 0) return `${h} h ${String(m).padStart(2, '0')}`;
++  if (m > 0) return `${m} min`;
++  return `${Math.floor(seg)} s`;
++}
++
++/** "2026-11-30" -> Date local */
++export function dataIso(iso: string) {
++  const [a, m, d] = iso.slice(0, 10).split('-').map(Number);
++  return new Date(a, m - 1, d);
++}
++
++export function iso(d: Date) {
++  const p = (n: number) => String(n).padStart(2, '0');
++  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
++}
++
++/** "2026-11-30 14:05:10" -> "hoje 14:05", "ontem 09:12" ou "28/11 16:40" */
++export function quando(s: string) {
++  const dia = dataIso(s);
++  const hoje = new Date();
++  hoje.setHours(0, 0, 0, 0);
++  const diff = Math.round((hoje.getTime() - dia.getTime()) / 86400000);
++  const hora = s.slice(11, 16);
++  if (diff === 0) return `hoje ${hora}`;
++  if (diff === 1) return `ontem ${hora}`;
++  return `${s.slice(8, 10)}/${s.slice(5, 7)} ${hora}`;
++}
++
++export const SEMANA_CURTA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
++export const SEMANA_SEGUNDA = ['segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado', 'domingo'];
++
++export function iniciais(nome: string) {
++  const partes = nome
++    .replace(/\(.*?\)/g, '')
++    .trim()
++    .split(/\s+/)
++    .filter(Boolean);
++  if (partes.length === 0) return '?';
++  if (partes.length === 1) return partes[0].slice(0, 2).toUpperCase();
++  return (partes[0][0] + partes[partes.length - 1][0]).toUpperCase();
++}
+diff --git a/soybean-admin/src/views/home/modules/cadena-inicio-tecnicos.vue b/soybean-admin/src/views/home/modules/cadena-inicio-tecnicos.vue
+new file mode 100644
+index 0000000..b24cfe3
+--- /dev/null
++++ b/soybean-admin/src/views/home/modules/cadena-inicio-tecnicos.vue
+@@ -0,0 +1,124 @@
++<script setup lang="ts">
++// CadenaTech: ranking dos tecnicos no periodo da tela Inicio. Um clique abre o B.I. ja filtrado pelo tecnico
++import { computed } from 'vue';
++import { useRouter } from 'vue-router';
++import { useThemeStore } from '@/store/modules/theme';
++import type { CadenaInicioResumo } from '@/service/api/cadena';
++import { horasTexto, iniciais, iso } from './cadena-inicio-util';
++
++defineOptions({ name: 'CadenaInicioTecnicos' });
++
++const props = defineProps<{ tecnicos: CadenaInicioResumo['tecnicos']; dias: number; carregado: boolean }>();
++
++const router = useRouter();
++const themeStore = useThemeStore();
++
++const lista = computed(() => props.tecnicos.slice(0, 7));
++const maior = computed(() => Math.max(1, ...props.tecnicos.map(t => t.atendimentos)));
++const restantes = computed(() => props.tecnicos.length - lista.value.length);
++
++const medalhas = ['#f5b301', '#a8b3c2', '#cd7f32'];
++
++function periodo() {
++  const fim = new Date();
++  const inicio = new Date();
++  inicio.setDate(inicio.getDate() - (props.dias - 1));
++  return { inicio: iso(inicio), fim: iso(fim) };
++}
++function abrir(chave?: string) {
++  router.push({ name: 'bi', query: { ...periodo(), ...(chave ? { tecnico: chave } : {}) } });
++}
++</script>
++
++<template>
++  <div class="flex-col-stretch h-full">
++    <div class="mb-12px flex items-baseline justify-between gap-8px">
++      <h3 class="text-16px font-semibold">Técnicos · {{ dias }} dias</h3>
++      <NButton text type="primary" size="small" @click="abrir()">Ver no B.I. →</NButton>
++    </div>
++    <div v-if="carregado && lista.length === 0" class="flex-1 flex-center py-40px opacity-60">
++      Nenhum atendimento no período
++    </div>
++    <div v-else class="flex-col gap-4px">
++      <div
++        v-for="(t, i) in lista"
++        :key="t.chave"
++        class="linha"
++        :title="`${t.nome}: ${t.atendimentos} atendimentos, ${horasTexto(t.horas)}, ${t.clientes} clientes`"
++        @click="abrir(t.chave)"
++      >
++        <div class="relative shrink-0">
++          <div class="avatar" :style="{ backgroundColor: themeStore.themeColor }">{{ iniciais(t.nome) }}</div>
++          <SvgIcon
++            v-if="i < 3 && t.atendimentos > 0"
++            icon="mdi:medal"
++            class="medalha"
++            :style="{ color: medalhas[i] }"
++          />
++        </div>
++        <div class="min-w-0 flex-1">
++          <div class="flex items-baseline justify-between gap-8px">
++            <span class="truncate text-14px font-medium">
++              {{ t.nome }}
++              <NTag v-if="t.sem_conta" size="tiny" :bordered="false" class="ml-4px">sem conta</NTag>
++            </span>
++            <span class="shrink-0 text-15px font-semibold">{{ t.atendimentos }}</span>
++          </div>
++          <div class="trilho mt-4px">
++            <div
++              :style="{ width: `${Math.max(3, (t.atendimentos / maior) * 100)}%`, backgroundColor: themeStore.themeColor }"
++            ></div>
++          </div>
++          <div class="mt-2px text-12px opacity-60">
++            {{ horasTexto(t.horas) }} · {{ t.clientes }} {{ t.clientes === 1 ? 'cliente' : 'clientes' }}
++          </div>
++        </div>
++      </div>
++      <div v-if="restantes > 0" class="pt-4px text-12px opacity-60">e mais {{ restantes }} no B.I.</div>
++    </div>
++  </div>
++</template>
++
++<style scoped>
++.linha {
++  display: flex;
++  align-items: center;
++  gap: 12px;
++  padding: 6px 8px;
++  border-radius: 8px;
++  cursor: pointer;
++  transition: background-color 0.15s ease;
++}
++.linha:hover {
++  background-color: rgb(128 128 128 / 10%);
++}
++.avatar {
++  width: 36px;
++  height: 36px;
++  border-radius: 50%;
++  color: #fff;
++  font-size: 13px;
++  font-weight: 600;
++  display: flex;
++  align-items: center;
++  justify-content: center;
++}
++.medalha {
++  position: absolute;
++  right: -6px;
++  bottom: -4px;
++  font-size: 17px;
++  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 35%));
++}
++.trilho {
++  height: 6px;
++  border-radius: 999px;
++  background-color: rgb(128 128 128 / 15%);
++  overflow: hidden;
++}
++.trilho > div {
++  height: 100%;
++  border-radius: 999px;
++  transition: width 0.6s ease;
++}
++</style>
+diff --git a/soybean-admin/src/views/home/modules/cadena-inicio-ultimos.vue b/soybean-admin/src/views/home/modules/cadena-inicio-ultimos.vue
+new file mode 100644
+index 0000000..cd2c848
+--- /dev/null
++++ b/soybean-admin/src/views/home/modules/cadena-inicio-ultimos.vue
+@@ -0,0 +1,129 @@
++<script setup lang="ts">
++// CadenaTech: ultimos atendimentos (os mais novos primeiro), com o botao para assistir a gravacao
++import { computed, ref } from 'vue';
++import { useRouter } from 'vue-router';
++import type { CadenaInicioResumo } from '@/service/api/cadena';
++import { duracao, iniciais, quando } from './cadena-inicio-util';
++
++defineOptions({ name: 'CadenaInicioUltimos' });
++
++const props = defineProps<{ ultimos: CadenaInicioResumo['ultimos']; carregado: boolean }>();
++type Ultimo = CadenaInicioResumo['ultimos'][number];
++
++const router = useRouter();
++const baseServico = import.meta.env.VITE_SERVICE_BASE_URL || '';
++
++const lista = computed(() => props.ultimos);
++const assistindo = ref<Ultimo | null>(null);
++const modal = computed({
++  get: () => assistindo.value !== null,
++  set: v => {
++    if (!v) assistindo.value = null;
++  }
++});
++</script>
++
++<template>
++  <div>
++    <div class="mb-12px flex items-baseline justify-between gap-8px">
++      <h3 class="text-16px font-semibold">Últimos atendimentos</h3>
++      <NButton text type="primary" size="small" @click="router.push({ name: 'bi', query: { aba: 'detalhado' } })">
++        Ver todos →
++      </NButton>
++    </div>
++    <div v-if="carregado && lista.length === 0" class="py-40px text-center opacity-60">Nenhum atendimento ainda</div>
++    <div v-else class="flex-col">
++      <div v-for="a in lista" :key="a.id" class="linha">
++        <div class="avatar">{{ iniciais(a.tecnico) }}</div>
++        <div class="min-w-0 flex-1">
++          <div class="flex items-center gap-6px text-14px">
++            <span class="truncate font-medium">{{ a.tecnico }}</span>
++            <SvgIcon icon="mdi:arrow-right" class="shrink-0 opacity-50" />
++            <span class="truncate">{{ a.cliente_nome || a.cliente }}</span>
++          </div>
++          <div class="truncate text-12px opacity-60">
++            {{ quando(a.inicio) }} · {{ a.empresa }} · {{ a.tipo }}
++          </div>
++        </div>
++        <NTag v-if="a.aberto" size="small" type="success" :bordered="false" round class="shrink-0">
++          <span class="flex items-center gap-4px">
++            <span class="ponto"></span>
++            em andamento
++          </span>
++        </NTag>
++        <span v-else class="shrink-0 text-13px tabular-nums opacity-80">{{ duracao(a.segundos) }}</span>
++        <NButton
++          circle
++          size="small"
++          :quaternary="!a.gravacao"
++          :secondary="Boolean(a.gravacao)"
++          :type="a.gravacao ? 'primary' : 'default'"
++          :disabled="!a.gravacao"
++          :title="a.gravacao ? 'Assistir a gravação' : 'Sem gravação'"
++          class="shrink-0"
++          @click="assistindo = a"
++        >
++          <template #icon><SvgIcon icon="mdi:play" /></template>
++        </NButton>
++      </div>
++    </div>
++
++    <NModal
++      v-model:show="modal"
++      preset="card"
++      class="w-960px max-w-95vw"
++      :title="assistindo ? `${assistindo.tecnico} → ${assistindo.cliente_nome || assistindo.cliente}` : ''"
++    >
++      <video
++        v-if="assistindo?.gravacao"
++        :key="assistindo.gravacao"
++        :src="baseServico + assistindo.gravacao"
++        controls
++        autoplay
++        class="max-h-70vh w-full bg-black"
++      />
++    </NModal>
++  </div>
++</template>
++
++<style scoped>
++.linha {
++  display: flex;
++  align-items: center;
++  gap: 12px;
++  padding: 8px 4px;
++  border-bottom: 1px solid rgb(128 128 128 / 14%);
++}
++.linha:last-child {
++  border-bottom: none;
++}
++.avatar {
++  width: 32px;
++  height: 32px;
++  flex-shrink: 0;
++  border-radius: 50%;
++  font-size: 12px;
++  font-weight: 600;
++  display: flex;
++  align-items: center;
++  justify-content: center;
++  background-color: rgb(128 128 128 / 18%);
++}
++.ponto {
++  width: 6px;
++  height: 6px;
++  border-radius: 50%;
++  background: currentColor;
++  animation: piscar 1.4s ease-in-out infinite;
++}
++@keyframes piscar {
++  50% {
++    opacity: 0.25;
++  }
++}
++@media (prefers-reduced-motion: reduce) {
++  .ponto {
++    animation: none;
++  }
++}
++</style>
+diff --git a/soybean-admin/src/views/home/modules/cadena-inicio-mapa.vue b/soybean-admin/src/views/home/modules/cadena-inicio-mapa.vue
+new file mode 100644
+index 0000000..79a1978
+--- /dev/null
++++ b/soybean-admin/src/views/home/modules/cadena-inicio-mapa.vue
+@@ -0,0 +1,115 @@
++<script setup lang="ts">
++// CadenaTech: horarios de pico dos ultimos 30 dias: dia da semana x hora, na cor do tema (mais forte = mais
++// atendimentos). As horas sem nenhum atendimento nos 30 dias, no comeco e no fim do dia, ficam de fora.
++import { computed } from 'vue';
++import { useThemeStore } from '@/store/modules/theme';
++import { SEMANA_SEGUNDA } from './cadena-inicio-util';
++
++defineOptions({ name: 'CadenaInicioMapa' });
++
++const props = defineProps<{ mapa: number[][] }>();
++const themeStore = useThemeStore();
++
++const linhas = computed(() => (props.mapa.length === 7 ? props.mapa : Array.from({ length: 7 }, () => Array(24).fill(0))));
++const maior = computed(() => Math.max(1, ...linhas.value.flat()));
++
++// faixa de horas com movimento (no minimo 8h as 18h)
++const horas = computed(() => {
++  let de = 8;
++  let ate = 18;
++  for (let h = 0; h < 24; h++) {
++    if (linhas.value.some(l => l[h] > 0)) {
++      de = Math.min(de, h);
++      ate = Math.max(ate, h);
++    }
++  }
++  return Array.from({ length: ate - de + 1 }, (_, i) => de + i);
++});
++
++const pico = computed(() => {
++  let melhor = { dia: -1, hora: -1, qtd: 0 };
++  linhas.value.forEach((l, d) =>
++    l.forEach((q, h) => {
++      if (q > melhor.qtd) melhor = { dia: d, hora: h, qtd: q };
++    })
++  );
++  return melhor;
++});
++const diaForte = computed(() => {
++  const totais = linhas.value.map(l => l.reduce((s, q) => s + q, 0));
++  const m = Math.max(...totais);
++  return m > 0 ? totais.indexOf(m) : -1;
++});
++
++function cor(q: number) {
++  if (q === 0) return 'rgb(128 128 128 / 9%)';
++  // raiz quadrada: com um pico muito alto, as horas de pouco movimento continuam visiveis (no modo escuro tambem)
++  const alfa = 0.3 + 0.7 * Math.sqrt(q / maior.value);
++  const hex = Math.round(alfa * 255)
++    .toString(16)
++    .padStart(2, '0');
++  return `${themeStore.themeColor}${hex}`;
++}
++</script>
++
++<template>
++  <div>
++    <div class="mb-12px flex flex-wrap items-baseline justify-between gap-8px">
++      <h3 class="text-16px font-semibold">Horários de pico · 30 dias</h3>
++      <span v-if="pico.qtd > 0" class="text-13px opacity-70">
++        Mais movimento: {{ SEMANA_SEGUNDA[pico.dia] }} às {{ pico.hora }}h
++        <template v-if="diaForte >= 0">· dia mais cheio: {{ SEMANA_SEGUNDA[diaForte] }}</template>
++      </span>
++    </div>
++    <div class="overflow-x-auto">
++      <div class="grade" :style="{ gridTemplateColumns: `40px repeat(${horas.length}, minmax(18px, 1fr))` }">
++        <template v-for="(l, d) in linhas" :key="d">
++          <span class="dia">{{ SEMANA_SEGUNDA[d].slice(0, 3) }}</span>
++          <span
++            v-for="h in horas"
++            :key="h"
++            class="celula"
++            :style="{ backgroundColor: cor(l[h]) }"
++            :title="`${SEMANA_SEGUNDA[d]}, ${h}h: ${l[h]} ${l[h] === 1 ? 'atendimento' : 'atendimentos'}`"
++          ></span>
++        </template>
++        <span></span>
++        <span v-for="h in horas" :key="`h${h}`" class="hora">{{ h % 2 === 0 ? h : '' }}</span>
++      </div>
++    </div>
++    <div class="mt-10px flex items-center justify-end gap-6px text-12px opacity-70">
++      menos
++      <span v-for="n in 5" :key="n" class="amostra" :style="{ backgroundColor: cor((n / 5) * maior) }"></span>
++      mais
++    </div>
++  </div>
++</template>
++
++<style scoped>
++.grade {
++  display: grid;
++  gap: 3px;
++  min-width: 420px;
++}
++.dia {
++  font-size: 12px;
++  opacity: 0.7;
++  display: flex;
++  align-items: center;
++  text-transform: capitalize;
++}
++.celula {
++  height: 40px;
++  border-radius: 4px;
++}
++.hora {
++  font-size: 11px;
++  opacity: 0.6;
++  text-align: center;
++}
++.amostra {
++  width: 14px;
++  height: 14px;
++  border-radius: 3px;
++}
++</style>
+diff --git a/soybean-admin/src/views/home/modules/cadena-inicio-versoes.vue b/soybean-admin/src/views/home/modules/cadena-inicio-versoes.vue
+new file mode 100644
+index 0000000..ce60a47
+--- /dev/null
++++ b/soybean-admin/src/views/home/modules/cadena-inicio-versoes.vue
+@@ -0,0 +1,76 @@
++<script setup lang="ts">
++// CadenaTech: versoes do Cliente instaladas: quantos computadores ja estao na versao mais nova e quais ficaram para tras
++import { computed } from 'vue';
++import { useThemeStore } from '@/store/modules/theme';
++import type { CadenaInicioResumo } from '@/service/api/cadena';
++
++defineOptions({ name: 'CadenaInicioVersoes' });
++
++const props = defineProps<{ versoes: CadenaInicioResumo['versoes']; ultima: string }>();
++const themeStore = useThemeStore();
++
++const total = computed(() => props.versoes.reduce((s, v) => s + v.computadores, 0));
++const naUltima = computed(() => props.versoes.find(v => v.ultima)?.computadores ?? 0);
++const pct = computed(() => (total.value > 0 ? Math.round((naUltima.value / total.value) * 100) : 0));
++const atrasados = computed(() => total.value - naUltima.value);
++const lista = computed(() => props.versoes.slice(0, 5));
++</script>
++
++<template>
++  <div>
++    <h3 class="mb-12px text-16px font-semibold">Versão do Cliente</h3>
++    <div class="flex items-center gap-20px">
++      <NProgress
++        type="circle"
++        :percentage="pct"
++        :color="themeStore.themeColor"
++        :stroke-width="9"
++        :style="{ width: '112px' }"
++      >
++        <div class="text-center leading-tight">
++          <div class="text-22px font-semibold">{{ pct }}%</div>
++          <div class="text-11px opacity-70">atualizados</div>
++        </div>
++      </NProgress>
++      <div class="min-w-0 flex-1 text-13px">
++        <p v-if="ultima">
++          <b>{{ naUltima }}</b>
++          de {{ total }} computadores na versão
++          <NTag size="small" type="primary" :bordered="false">{{ ultima }}</NTag>
++        </p>
++        <p v-if="atrasados > 0" class="mt-6px opacity-80">
++          {{ atrasados }} {{ atrasados === 1 ? 'ainda não atualizou' : 'ainda não atualizaram' }}
++        </p>
++        <p v-else-if="total > 0" class="mt-6px opacity-80">Todos na versão mais nova</p>
++      </div>
++    </div>
++    <div class="mt-16px flex-col gap-8px">
++      <div v-for="v in lista" :key="v.versao" class="flex items-center gap-10px text-13px">
++        <span class="w-88px shrink-0 truncate font-medium">{{ v.versao }}</span>
++        <div class="trilho flex-1">
++          <div
++            :style="{
++              width: `${Math.max(2, (v.computadores / Math.max(total, 1)) * 100)}%`,
++              backgroundColor: v.ultima ? themeStore.themeColor : 'rgb(128 128 128 / 55%)'
++            }"
++          ></div>
++        </div>
++        <span class="w-36px shrink-0 text-right font-semibold tabular-nums">{{ v.computadores }}</span>
++        <span class="w-70px shrink-0 text-12px opacity-60">{{ v.online }} online</span>
++      </div>
++    </div>
++  </div>
++</template>
++
++<style scoped>
++.trilho {
++  height: 8px;
++  border-radius: 999px;
++  background-color: rgb(128 128 128 / 14%);
++  overflow: hidden;
++}
++.trilho > div {
++  height: 100%;
++  border-radius: 999px;
++}
++</style>
+diff --git a/soybean-admin/src/views/home/modules/cadena-inicio-clientes.vue b/soybean-admin/src/views/home/modules/cadena-inicio-clientes.vue
+new file mode 100644
+index 0000000..2c303f5
+--- /dev/null
++++ b/soybean-admin/src/views/home/modules/cadena-inicio-clientes.vue
+@@ -0,0 +1,86 @@
++<script setup lang="ts">
++// CadenaTech: clientes mais atendidos no periodo da tela Inicio. Um clique abre o B.I. filtrado pelo cliente
++import { computed } from 'vue';
++import { useRouter } from 'vue-router';
++import type { CadenaInicioResumo } from '@/service/api/cadena';
++import { horasTexto, iso } from './cadena-inicio-util';
++
++defineOptions({ name: 'CadenaInicioClientes' });
++
++const props = defineProps<{ clientes: CadenaInicioResumo['clientes']; dias: number; carregado: boolean }>();
++const router = useRouter();
++
++const maior = computed(() => Math.max(1, ...props.clientes.map(c => c.atendimentos)));
++
++function abrir(id: string) {
++  const inicio = new Date();
++  inicio.setDate(inicio.getDate() - (props.dias - 1));
++  router.push({ name: 'bi', query: { inicio: iso(inicio), fim: iso(new Date()), busca: id } });
++}
++</script>
++
++<template>
++  <div>
++    <h3 class="mb-12px text-16px font-semibold">Clientes mais atendidos · {{ dias }} dias</h3>
++    <div v-if="carregado && clientes.length === 0" class="py-40px text-center opacity-60">
++      Nenhum atendimento no período
++    </div>
++    <div v-else class="flex-col gap-4px">
++      <div v-for="(c, i) in clientes" :key="c.id" class="linha" @click="abrir(c.id)">
++        <span class="posicao">{{ i + 1 }}</span>
++        <div class="min-w-0 flex-1">
++          <div class="flex items-baseline justify-between gap-8px">
++            <span class="truncate text-14px font-medium" :title="`${c.nome} (ID ${c.id})`">{{ c.nome }}</span>
++            <span class="shrink-0 text-14px font-semibold">{{ c.atendimentos }}</span>
++          </div>
++          <div class="flex items-center gap-8px">
++            <span class="truncate text-12px opacity-60">{{ c.empresa }} · {{ horasTexto(c.horas) }}</span>
++            <div class="trilho ml-auto">
++              <div :style="{ width: `${(c.atendimentos / maior) * 100}%` }"></div>
++            </div>
++          </div>
++        </div>
++      </div>
++    </div>
++  </div>
++</template>
++
++<style scoped>
++.linha {
++  display: flex;
++  align-items: center;
++  gap: 12px;
++  padding: 7px 8px;
++  border-radius: 8px;
++  cursor: pointer;
++  transition: background-color 0.15s ease;
++}
++.linha:hover {
++  background-color: rgb(128 128 128 / 10%);
++}
++.posicao {
++  width: 24px;
++  height: 24px;
++  flex-shrink: 0;
++  border-radius: 50%;
++  font-size: 12px;
++  font-weight: 600;
++  display: flex;
++  align-items: center;
++  justify-content: center;
++  background-color: rgb(128 128 128 / 16%);
++}
++.trilho {
++  width: 70px;
++  height: 5px;
++  flex-shrink: 0;
++  border-radius: 999px;
++  background-color: rgb(128 128 128 / 14%);
++  overflow: hidden;
++}
++.trilho > div {
++  height: 100%;
++  border-radius: 999px;
++  background-color: #26deca;
++}
++</style>

@@ -87,6 +87,15 @@ if ($RepoAtualizacao) {
   # Depois dos graficos, para nao atrapalhar as metricas
   Trocar 'src\views\home\index.vue' "    </NGrid>`n  </NSpace>" "    </NGrid>`n    <CadenaDownloads />`n  </NSpace>"
 }
+# Home: tela Inicio da marca (modules\cadena-inicio.vue, no patch: indicadores do dia, graficos, ranking dos tecnicos,
+# ultimos atendimentos, horarios de pico, versoes do Cliente) no lugar dos cartoes e graficos originais; o cartao
+# Downloads continua no fim
+$Inicio = "<script setup lang=`"ts`">`n// CadenaTech: gerado pelo atualizar_api.ps1`nimport CadenaInicio from './modules/cadena-inicio.vue';`n"
+if ($RepoAtualizacao) { $Inicio += "import CadenaDownloads from './modules/cadena-downloads.vue';`n" }
+$Inicio += "</script>`n`n<template>`n  <NSpace vertical :size=`"16`">`n    <CadenaInicio />`n"
+if ($RepoAtualizacao) { $Inicio += "    <CadenaDownloads />`n" }
+$Inicio += "  </NSpace>`n</template>`n"
+[IO.File]::WriteAllText("$Painel\src\views\home\index.vue", $Inicio, $utf8)
 
 # Identidade da marca: icone (menu, favicon, Home), logo completo no login, cores e rodape
 Copy-Item -Force "$PastaMarca\icone.svg" "$Painel\src\assets\svg-icon\logo.svg"

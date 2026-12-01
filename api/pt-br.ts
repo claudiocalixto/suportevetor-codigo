@@ -172,7 +172,8 @@ const local: App.I18n.Schema = {
     audit_console: 'Ações no painel',
     devices: 'Dispositivos',
     catalogs: 'Empresas',
-    connections: 'Acessos agora'
+    connections: 'Acessos agora',
+    bi: 'B.I. de atendimentos'
   },
   page: {
     login: {
@@ -205,7 +206,7 @@ const local: App.I18n.Schema = {
       onlineCount: 'Online',
       visitsCount: 'Acessos',
       operatingSystem: 'Sistema operacional',
-      oneWeek: 'Última semana',
+      oneWeek: 'Últimos 7 dias',
       changeLogs: 'Novidades'
     },
     user: {
@@ -369,6 +370,8 @@ const local: App.I18n.Schema = {
     UserAddSuccess: 'Usuário criado',
     DataError: 'Dados inválidos',
     UserUpdateSuccess: 'Usuário alterado',
+    FtpIncompleto: 'Para definir o FTP pelo painel, informe o endereço, o usuário e a senha do FTP',
+    FtpPadraoSalvo: 'FTP padrão salvo. Os técnicos recebem em até 10 minutos (ou ao entrar na conta)',
     UserDeleteSuccess: 'Usuário excluído',
     SessionKillSuccess: 'Sessão encerrada',
     MailTemplateNameEmpty: 'Informe o nome',
