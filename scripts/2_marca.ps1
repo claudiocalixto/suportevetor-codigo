@@ -896,7 +896,12 @@ Trocar "$Fonte\src\lib.rs" @{
 # Tela do FTP no Tecnico (Configuracoes > Geral), sem mexer na ponte Flutter/Rust: usa mainGetCommon/mainSetCommon
 Trocar "$Fonte\src\flutter_ffi.rs" @{
   'pub fn main_get_common\(key: String\) -> String \{' = "pub fn main_get_common(key: String) -> String {`n    // CadenaTech: Console Tecnico (CADENA_PERFIL=console) abre os acessos em abas na janela principal`n    if key == `"cadena-console`" {`n        return if option_env!(`"CADENA_PERFIL`") == Some(`"console`") { `"Y`" } else { `"`" }.to_owned();`n    }`n    // CadenaTech: servidores que respondem, mostrados ao lado do `"Pronto`"`n    if key == `"cadena-servidores`" {`n        return crate::common::cadena_servidores_conectados();`n    }`n    // CadenaTech: tela do envio das gravacoes por FTP`n    #[cfg(not(any(target_os = `"android`", target_os = `"ios`")))]`n    {`n        if key == `"cadena-ftp-estado`" {`n            return crate::cadena_ftp::estado_json();`n        }`n        if key == `"cadena-ftp-testar`" {`n            return crate::cadena_ftp::testar();`n        }`n    }"
-  'pub fn main_set_common\(_key: String, _value: String\) \{' = "pub fn main_set_common(_key: String, _value: String) {`n    // CadenaTech: tela do envio das gravacoes por FTP`n    #[cfg(not(any(target_os = `"android`", target_os = `"ios`")))]`n    {`n        if _key == `"cadena-ftp-salvar`" {`n            crate::cadena_ftp::salvar_json(&_value);`n            return;`n        }`n        if _key == `"cadena-ftp-desligar`" {`n            crate::cadena_ftp::desligar();`n            return;`n        }`n    }"
+  'pub fn main_set_common\(_key: String, _value: String\) \{' = "pub fn main_set_common(_key: String, _value: String) {`n    // CadenaTech: tela do envio das gravacoes por FTP`n    #[cfg(not(any(target_os = `"android`", target_os = `"ios`")))]`n    {`n        if _key == `"cadena-ftp-salvar`" {`n            crate::cadena_ftp::salvar_json(&_value);`n            return;`n        }`n        if _key == `"cadena-ftp-desligar`" {`n            crate::cadena_ftp::desligar();`n            return;`n        }`n        // FTP definido no cadastro do usuario no painel (cadena_ftp.rs)`n        if _key == `"cadena-ftp-sincronizar`" {`n            crate::cadena_ftp::sincronizar();`n            return;`n        }`n    }"
+}
+# FTP definido no painel: ao entrar na conta e a cada atualizacao dos dados do usuario, o Tecnico busca o FTP do
+# cadastro dele na API (cadena_ftp.rs, /api/cadena/ftp). O Cliente nao tem conta, entao nunca chega aqui
+Trocar "$Fonte\flutter\lib\models\user_model.dart" @{
+  "    bind\.mainSetLocalOption\(key: 'user_info', value: jsonEncode\(user\)\);" = "    bind.mainSetLocalOption(key: 'user_info', value: jsonEncode(user));`n    // CadenaTech: FTP das gravacoes definido no cadastro do usuario no painel (cadena_ftp.rs)`n    if (isDesktop) bind.mainSetCommon(key: 'cadena-ftp-sincronizar', value: '');"
 }
 # Cliente (cadena_cm.dart): a janela de aprovacao abre ao lado da janela principal. A principal e outro processo:
 # acha pelo titulo (o nome exibido da marca) na classe das janelas do Flutter, fora deste processo, visivel e nao
@@ -1242,6 +1247,40 @@ Trocar "$Fonte\flutter\lib\common\widgets\peers_view.dart" @{
 # passa por cadenaConsole(), falso no Tecnico e no Cliente, entao eles continuam iguais
 Copy-Item -Force "$PSScriptRoot\modelos\cadena_console.dart" "$Fonte\flutter\lib\desktop\pages\cadena_console.dart"
 & git -C $Fonte add -N flutter/lib/desktop/pages/cadena_console.dart
+# Chat do Tecnico e do Console (2026-11-27): painel ao lado da tela remota, historico em disco por computador e o
+# nome de quem escreveu em cada mensagem (cadena_chat.dart). A janela flutuante do RustDesk (OverlayEntry) ficava
+# presa ao BlockableOverlayState, que a RemotePage recria a cada reconstrucao: na aba do Console o chat sumia ou
+# deixava a tela branca, e a protecao de foco voltava a falso, entao a tela remota tomava o teclado do chat
+Copy-Item -Force "$PSScriptRoot\modelos\cadena_chat.dart" "$Fonte\flutter\lib\common\widgets\cadena_chat.dart"
+& git -C $Fonte add -N flutter/lib/common/widgets/cadena_chat.dart
+Trocar "$Fonte\flutter\lib\models\chat_model.dart" @{
+  "import '../common/widgets/overlay.dart';" = "import '../common/widgets/overlay.dart';`nimport '../common/widgets/cadena_chat.dart';"
+  '  _isChatOverlayHide\(\) =>\r?\n      \(\(!\(isDesktop' = "  // CadenaTech: no Tecnico e no Console o chat e o painel ao lado da tela remota (cadena_chat.dart)`n  _isChatOverlayHide() => cadenaChatAtivo(this)`n      ? !cadenaPainelAberto(this).value`n      : ((!(isDesktop"
+  '  toggleChatOverlay\(\{Offset\? chatInitPos, bool requestSoftKeyboard = true\}\) \{' = "  toggleChatOverlay({Offset? chatInitPos, bool requestSoftKeyboard = true}) {`n    // CadenaTech: botao Chat da barra abre e fecha o painel (cadena_chat.dart)`n    if (cadenaChatAtivo(this)) {`n      cadenaAlternarPainel(this);`n      return;`n    }"
+  '  hideChatOverlay\(\) \{' = "  hideChatOverlay() {`n    // CadenaTech: painel do chat (cadena_chat.dart)`n    if (cadenaChatAtivo(this)) {`n      cadenaFecharPainel(this);`n      return;`n    }"
+  '  showChatPage\(MessageKey key\) async \{' = "  showChatPage(MessageKey key) async {`n    // CadenaTech: mensagem do cliente abre o painel sem tirar o teclado da tela remota (cadena_chat.dart)`n    if (cadenaChatAtivo(this)) {`n      cadenaAbrirPainel(this, focar: false);`n      return;`n    }"
+  '    _messages\[key\]\?\.insert\(message\);\r?\n  \}' = "    _messages[key]?.insert(message);`n    cadenaChatRegistrar(this, message); // CadenaTech: historico em disco (cadena_chat.dart)`n  }"
+}
+Trocar "$Fonte\flutter\lib\desktop\pages\remote_page.dart" @{
+  "import 'package:flutter_hbb/main.dart' show kWindowId;" = "import 'package:flutter_hbb/main.dart' show kWindowId;`nimport 'package:flutter_hbb/common/widgets/cadena_chat.dart';"
+  '  bool get _windowsCanFocusRemoteInput =>\r?\n      _isSelectedTab && _blockableOverlayState\.middleBlocked\.isFalse;' = "  bool get _windowsCanFocusRemoteInput =>`n      _isSelectedTab &&`n      _blockableOverlayState.middleBlocked.isFalse &&`n      // CadenaTech: com o chat em uso, a tela remota so pega o teclado com um clique nela (cadena_chat.dart)`n      !_ffi.chatModel.inputNode.hasFocus;"
+  '      body: Obx\(\(\) \{\r?\n        final imageReady' = "      // CadenaTech: painel do chat a direita da tela remota (cadena_chat.dart)`n      body: cadenaComChat(_ffi, Obx(() {`n        final imageReady"
+  '          return bodyWidget\(\);\r?\n        \}\r?\n      \}\),\r?\n    \);' = "          return bodyWidget();`n        }`n      })),`n    );"
+}
+# Chat em janela propria do Windows (vai para o outro monitor): a janela nasce pelo DesktopMultiWindow com o argumento
+# cadena_chat, fala com a janela do acesso pelas chamadas cadena_chat_* e e avisada quando o acesso fecha ou muda de janela
+Trocar "$Fonte\flutter\lib\main.dart" @{
+  "import 'package:flutter_hbb/common/widgets/overlay.dart';" = "import 'package:flutter_hbb/common/widgets/overlay.dart';`nimport 'package:flutter_hbb/common/widgets/cadena_chat.dart';"
+  '        : jsonDecode\(args\[2\]\) as Map<String, dynamic>;' = "        : jsonDecode(args[2]) as Map<String, dynamic>;`n    // CadenaTech: janela propria do chat do Tecnico (cadena_chat.dart)`n    if (argument['cadena_chat'] == true) {`n      await cadenaRodarJanelaChat(kWindowId!, argument);`n      return;`n    }"
+}
+Trocar "$Fonte\flutter\lib\utils\multi_window_manager.dart" @{
+  "import 'package:flutter_hbb/consts.dart';" = "import 'package:flutter_hbb/consts.dart';`nimport 'package:flutter_hbb/common/widgets/cadena_chat.dart';"
+  '      Future<dynamic> Function\(MethodCall call, int fromWindowId\)\? handler\) \{\r?\n    DesktopMultiWindow\.setMethodHandler\(handler\);' = "      Future<dynamic> Function(MethodCall call, int fromWindowId)? handler) {`n    // CadenaTech: chamadas da janela do chat passam antes pelo cadena_chat.dart`n    DesktopMultiWindow.setMethodHandler(cadenaChatEmbrulhar(handler));"
+}
+Trocar "$Fonte\flutter\lib\models\model.dart" @{
+  "import 'package:flutter_hbb/models/chat_model.dart';" = "import 'package:flutter_hbb/models/chat_model.dart';`nimport 'package:flutter_hbb/common/widgets/cadena_chat.dart';"
+  '    chatModel\.close\(\);\r?\n    // Close all terminal models' = "    chatModel.close();`n    cadenaChatSessaoFechada(chatModel, closeSession); // CadenaTech: avisa a janela do chat`n    // Close all terminal models"
+}
 $ImpConsole = "import 'package:flutter_hbb/consts.dart';`nimport 'package:flutter_hbb/desktop/pages/cadena_console.dart';"
 Trocar "$Fonte\flutter\lib\common.dart" @{
   "import '../consts.dart';" = "import '../consts.dart';`nimport 'package:flutter_hbb/desktop/pages/cadena_console.dart';"
@@ -1305,6 +1344,10 @@ Trocar "$Fonte\flutter\lib\desktop\pages\desktop_setting_page.dart" @{
   "import 'package:flutter_hbb/desktop/pages/cadena_console.dart';" = "import 'package:flutter_hbb/desktop/pages/cadena_console.dart';`nimport 'package:flutter_hbb/theme/style_manager.dart';"
   '(?<![A-Za-z_])Checkbox\(' = 'CadenaCheckbox('
   "(?s)  Widget other\(\) \{\r?\n.*?    return _Card\(title: 'Other', children: children\);\r?\n  \}" = $OutrasOpcoes
+}
+# Onde o chat com o cliente abre (flutuante, janela separada ou lateral), na secao Interface e abas (cadena_chat.dart)
+Trocar "$Fonte\flutter\lib\desktop\pages\desktop_setting_page.dart" @{
+  "import 'package:flutter_hbb/theme/style_manager.dart';" = "import 'package:flutter_hbb/theme/style_manager.dart';`nimport 'package:flutter_hbb/common/widgets/cadena_chat.dart';"
 }
 # Visual das Configuracoes (aprovado em 2026-11-13, modelos do usuario): cartoes no estilo atual, fundo do estilo,
 # Tema numa linha, "Gravacao e Midia" com o codec, a aba Geral em duas colunas (FTP a direita) e a lateral com

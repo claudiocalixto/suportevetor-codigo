@@ -23,11 +23,16 @@ class _CadenaFtpState extends State<_CadenaFtp> {
   // Interruptor ligado antes de salvar (campos liberados) e o olho da senha
   bool _ativando = false;
   bool _verSenha = false;
+  // Definido no cadastro do usuario no painel (cadena_ftp.rs, sincronizar): tudo travado, so o teste fica
+  bool _painel = false;
 
   @override
   void initState() {
     super.initState();
     _carregar();
+    // Confere o painel ao abrir a tela e mostra o resultado em seguida
+    bind.mainSetCommon(key: 'cadena-ftp-sincronizar', value: '');
+    Future.delayed(const Duration(seconds: 3), _carregar);
   }
 
   @override
@@ -44,6 +49,8 @@ class _CadenaFtpState extends State<_CadenaFtp> {
       if (!mounted) return;
       setState(() {
         _ligado = m['ligado'] == true;
+        _painel = m['painel'] == true;
+        if (_painel) _ativando = false;
         _temSenha = m['tem_senha'] == true;
         _pendentes = (m['pendentes'] ?? 0) as int;
         _local.text = (m['servidor_local'] ?? '') as String;
@@ -149,7 +156,7 @@ class _CadenaFtpState extends State<_CadenaFtp> {
       final campo = TextField(
         controller: c,
         obscureText: senha && !_verSenha,
-        enabled: _ativo && !_ocupado,
+        enabled: _ativo && !_ocupado && !_painel,
         decoration: cadenaDecoracaoCampo(
           rotulo: aoLado ? null : rotulo,
           dica: dica,
@@ -191,9 +198,31 @@ class _CadenaFtpState extends State<_CadenaFtp> {
           ),
           const SizedBox(width: 6),
           cadenaInterruptor(
-              value: _ativo, onChanged: _ocupado ? null : (v) => _alternar(v == true)),
+              value: _ativo,
+              onChanged:
+                  _ocupado || _painel ? null : (v) => _alternar(v == true)),
         ],
         children: [
+          if (_painel)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: cadenaPaleta.destaque.withOpacity(0.10),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: cadenaPaleta.destaque.withOpacity(0.45)),
+              ),
+              child: Row(children: [
+                Icon(Icons.lock_outline_rounded,
+                    size: 18, color: cadenaPaleta.destaque),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                      'Definido pelo painel, no cadastro do seu usu\u00e1rio. '
+                      'Para mudar, fale com o administrador do painel.',
+                      style: TextStyle(color: cadenaPaleta.texto, fontSize: 13.5)),
+                ),
+              ]),
+            ).marginOnly(left: _kContentHMargin, bottom: 8),
           Text(
                   _ligado
                       ? 'Ligado: cada grava\u00e7\u00e3o \u00e9 enviada ao fim do acesso e apagada deste computador.'
@@ -211,9 +240,11 @@ class _CadenaFtpState extends State<_CadenaFtp> {
               dica: 'ex.: ftp.exemplo.com.br:21 - usado fora do escrit\u00f3rio'),
           _campo('Usu\u00e1rio', _usuario),
           _campo(
-              _temSenha
-                  ? 'Senha (deixe em branco para manter a atual)'
-                  : 'Senha',
+              _painel
+                  ? 'Senha (definida no painel)'
+                  : (_temSenha
+                      ? 'Senha (deixe em branco para manter a atual)'
+                      : 'Senha'),
               _senha,
               senha: true),
           _campo('Pasta no servidor', _pasta, dica: '/gravacoes'),
@@ -226,9 +257,11 @@ class _CadenaFtpState extends State<_CadenaFtp> {
                     onPressed: _ocupado || !_ligado ? null : _testar,
                     child: const Text('Testar conex\u00e3o')),
               ),
-              cadenaBotao('Salvar', _ocupado || !_ativo ? null : _salvar,
-                  largura: 110),
-              SizedBox(
+              if (!_painel)
+                cadenaBotao('Salvar', _ocupado || !_ativo ? null : _salvar,
+                    largura: 110),
+              if (!_painel)
+                SizedBox(
                 height: 36,
                 child: OutlinedButton(
                     onPressed: _ocupado || !_ligado ? null : () => _alternar(false),

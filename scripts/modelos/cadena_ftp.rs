@@ -12,17 +12,32 @@
 // A senha fica so no perfil do tecnico, nunca no executavel publicado. Cada gravacao concluida e enviada (FTP
 // passivo, binario) com o nome do tecnico na frente e, depois de o servidor confirmar o tamanho, apagada deste
 // computador. O que falhar continua na pasta e e reenviado quando outra gravacao terminar.
+//
+// FTP definido no painel (cadastro do usuario na API): sincronizar() busca /api/cadena/ftp com o token da conta logada
+// (ao entrar na conta, ao abrir o programa e a cada 10 minutos) e grava o mesmo arquivo com a linha origem=painel.
+// Com ela, a tela local fica travada (salvar e desligar nao fazem nada). Se o painel deixar de definir, o arquivo
+// que veio dele e apagado e a tela volta a ficar livre. Sem rede ou com a API antiga, nada muda.
 
-use hbb_common::{bail, config::Config, lazy_static, log, ResultType};
+use hbb_common::{
+    bail,
+    config::{Config, LocalConfig},
+    lazy_static, log, tokio, ResultType,
+};
 use std::{
     collections::HashSet,
     fs,
     io::{BufRead, BufReader, Write},
     net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, SystemTime},
 };
+
+const SINCRONIA_INTERVALO: Duration = Duration::from_secs(10 * 60);
+static SINCRONIA_LIGADA: AtomicBool = AtomicBool::new(false);
 
 const ARQUIVO_CONFIG: &str = "__PREFIXO__-ftp.txt";
 const PRAZO: Duration = Duration::from_secs(60);
@@ -35,6 +50,7 @@ const MARCA_ENVIO: &str = ".enviando";
 lazy_static::lazy_static! {
     static ref GRAVANDO: Mutex<HashSet<PathBuf>> = Default::default();
     static ref ENVIO: Mutex<()> = Mutex::new(());
+    static ref SINCRONIA: Mutex<()> = Mutex::new(());
 }
 
 // Prazo curto para o endereco da rede local: fora do escritorio ele nao responde e o envio segue pelo externo
@@ -47,6 +63,7 @@ struct Configuracao {
     usuario: String,
     senha: String,
     pasta: String,
+    do_painel: bool, // origem=painel: veio do cadastro do usuario na API
 }
 
 /// "ftp://servidor:21/" -> "servidor:21"; sem porta -> ":21"; vazio continua vazio
@@ -80,6 +97,7 @@ fn ler_arquivo() -> Option<Configuracao> {
             "usuario" => c.usuario = valor.trim().to_owned(),
             "senha" => c.senha = valor.to_owned(),
             "pasta" => c.pasta = valor.trim().to_owned(),
+            "origem" => c.do_painel = valor.trim() == "painel",
             _ => {}
         }
     }
@@ -116,32 +134,36 @@ pub fn estado_json() -> String {
         "tem_senha": !c.senha.is_empty(),
         "pendentes": contar_pendentes(),
         "pasta_gravacoes": pasta_gravacoes(),
+        "painel": c.do_painel,
     })
     .to_string()
 }
 
-/// Grava a configuracao vinda da tela. Senha em branco mantem a atual. Depois, envia o que estiver pendente
-pub fn salvar_json(json: &str) {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
-        return;
-    };
-    let campo = |k: &str| v[k].as_str().unwrap_or("").to_owned();
-    let atual = ler_arquivo().unwrap_or_default();
-    let mut senha = campo("senha");
-    if senha.is_empty() {
-        senha = atual.senha;
-    }
-    let mut pasta = campo("pasta").trim().to_owned();
+/// Configuracao ja normalizada, como fica no arquivo
+fn montar(servidor_local: &str, servidor: &str, usuario: &str, senha: &str, pasta: &str, painel: bool) -> Configuracao {
+    let mut pasta = pasta.trim().to_owned();
     if pasta.is_empty() {
         pasta = "/gravacoes".to_owned();
     }
+    Configuracao {
+        servidor: normalizar_endereco(servidor),
+        servidor_local: normalizar_endereco(servidor_local),
+        usuario: usuario.trim().to_owned(),
+        senha: senha.replace(['\r', '\n'], ""),
+        pasta,
+        do_painel: painel,
+    }
+}
+
+fn gravar(c: &Configuracao) -> bool {
     let texto = format!(
-        "servidor_local={}\nservidor={}\nusuario={}\nsenha={}\npasta={}\n",
-        normalizar_endereco(&campo("servidor_local")),
-        normalizar_endereco(&campo("servidor")),
-        campo("usuario").trim(),
-        senha.replace(['\r', '\n'], ""),
-        pasta
+        "{}servidor_local={}\nservidor={}\nusuario={}\nsenha={}\npasta={}\n",
+        if c.do_painel { "origem=painel\n" } else { "" },
+        c.servidor_local,
+        c.servidor,
+        c.usuario,
+        c.senha,
+        c.pasta
     );
     let arquivo = Config::path(ARQUIVO_CONFIG);
     if let Some(p) = arquivo.parent() {
@@ -149,14 +171,121 @@ pub fn salvar_json(json: &str) {
     }
     if let Err(e) = fs::write(&arquivo, texto) {
         log::error!("FTP: nao foi possivel salvar a configuracao: {}", e);
-        return;
+        return false;
     }
-    enviar_pendentes_agora();
+    true
 }
 
-/// Desliga o envio (apaga a configuracao deste usuario do Windows)
+/// Grava a configuracao vinda da tela. Senha em branco mantem a atual. Depois, envia o que estiver pendente.
+/// Com o FTP definido pelo painel, a tela fica travada e nada muda aqui
+pub fn salvar_json(json: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return;
+    };
+    let campo = |k: &str| v[k].as_str().unwrap_or("").to_owned();
+    let atual = ler_arquivo().unwrap_or_default();
+    if atual.do_painel {
+        log::info!("FTP: definido pelo painel, a tela local nao altera");
+        return;
+    }
+    let mut senha = campo("senha");
+    if senha.is_empty() {
+        senha = atual.senha;
+    }
+    let c = montar(
+        &campo("servidor_local"),
+        &campo("servidor"),
+        &campo("usuario"),
+        &senha,
+        &campo("pasta"),
+        false,
+    );
+    if gravar(&c) {
+        enviar_pendentes_agora();
+    }
+}
+
+/// Desliga o envio (apaga a configuracao deste usuario do Windows). Nao vale para o FTP definido pelo painel
 pub fn desligar() {
+    if ler_arquivo().map(|c| c.do_painel).unwrap_or(false) {
+        return;
+    }
     fs::remove_file(Config::path(ARQUIVO_CONFIG)).ok();
+}
+
+/// Busca o FTP definido no painel para a conta logada (ver o comeco do arquivo). Chamado pela tela ao entrar na conta
+/// e ao atualizar os dados do usuario; a primeira chamada tambem liga a repeticao a cada 10 minutos
+pub fn sincronizar() {
+    std::thread::spawn(|| {
+        sincronizar_agora();
+        if SINCRONIA_LIGADA.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        loop {
+            std::thread::sleep(SINCRONIA_INTERVALO);
+            sincronizar_agora();
+        }
+    });
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn pedir_ao_painel(url: String, cabecalho: String) -> ResultType<(u16, String)> {
+    crate::post_request_with_status(url, "{}".to_owned(), &cabecalho).await
+}
+
+fn sincronizar_agora() {
+    let Ok(_vez) = SINCRONIA.lock() else {
+        return;
+    };
+    let token = LocalConfig::get_option("access_token");
+    let api = crate::ui_interface::get_api_server();
+    if token.is_empty() || api.is_empty() {
+        return;
+    }
+    let (status, corpo) = match pedir_ao_painel(
+        format!("{}/api/cadena/ftp", api),
+        format!("Authorization: Bearer {}", token),
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            log::debug!("FTP: painel fora do ar ({}), a configuracao atual continua", e);
+            return;
+        }
+    };
+    // 401: sem conta; 404: API sem este recurso. Nos dois casos fica como esta
+    if status != 200 {
+        return;
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&corpo) else {
+        return;
+    };
+    let atual = ler_arquivo();
+    if v["gerenciado"].as_bool() == Some(true) {
+        let campo = |k: &str| v[k].as_str().unwrap_or("").to_owned();
+        let novo = montar(
+            &campo("servidor_local"),
+            &campo("servidor"),
+            &campo("usuario"),
+            &campo("senha"),
+            &campo("pasta"),
+            true,
+        );
+        let igual = atual.as_ref().map_or(false, |a| {
+            a.do_painel
+                && a.servidor == novo.servidor
+                && a.servidor_local == novo.servidor_local
+                && a.usuario == novo.usuario
+                && a.senha == novo.senha
+                && a.pasta == novo.pasta
+        });
+        if !igual && gravar(&novo) {
+            log::info!("FTP: configuracao definida pelo painel aplicada");
+            enviar_pendentes_agora();
+        }
+    } else if atual.map_or(false, |a| a.do_painel) {
+        fs::remove_file(Config::path(ARQUIVO_CONFIG)).ok();
+        log::info!("FTP: o painel deixou de definir o FTP; a tela local volta a valer");
+    }
 }
 
 /// Envia, em segundo plano, as gravacoes paradas ha mais de 1 minuto (as em andamento ficam)

@@ -39,6 +39,30 @@
           kCadenaOpcaoJanela,
           isServer: false,
         ),
+      // Tecnico e Console: onde o chat com o cliente abre em cada acesso (cadena_chat.dart)
+      if (!isWeb && outgoingOnly) ...[
+        Text('O chat com o cliente abre:',
+                style: TextStyle(
+                    fontSize: 13.5,
+                    color: Theme.of(context).textTheme.bodySmall?.color))
+            .marginOnly(left: _kCheckBoxLeftMargin, top: 10, bottom: 2),
+        Obx(() => Column(
+              children: [
+                for (final o in kCadenaChatModos)
+                  _Radio<String>(context,
+                      value: o.$1,
+                      groupValue: cadenaChatModoConfig.value,
+                      label: o.$2,
+                      onChanged: (v) => cadenaDefinirModoChat(v)),
+              ],
+            )),
+        _OptionCheckBox(
+          context,
+          'Chat flutuante fica transparente com o mouse fora dele',
+          kCadenaChatTransparente,
+          isServer: false,
+        ).marginOnly(bottom: 6),
+      ],
       if (!isWeb && !incomingOnly)
         Tooltip(
           message: translate('sync-clipboard-between-sessions-tip'),
