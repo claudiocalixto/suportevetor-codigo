@@ -743,6 +743,43 @@ Trocar "$Fonte\src\platform\windows.rs" @{
   '\{rename_exe\}\r?\n\{remove_meta_toml\}' = "{rename_exe}`n{cadena_confiar}`n{remove_meta_toml}"
   'rename_exe = rename_exe_cmd\(&src_exe, &path\)\?,\r?\n        remove_meta_toml = ' = "rename_exe = rename_exe_cmd(&src_exe, &path)?,`n        cadena_confiar = cadena_confiar_cmd(&path),`n        remove_meta_toml = "
 }
+# Arquivo em uso na instalacao e na atualizacao (install_me e update_me usam copy_raw_cmd): o XCOPY /C pula sem aviso
+# o arquivo que algum processo ainda tem aberto. Um processo do Console preso no fechamento (nem o taskkill fecha)
+# deixou a librustdesk.dll de 28/11 em varias atualizacoes, com a tela nova e a DLL velha. Antes do XCOPY, cada
+# .dll, .exe e data\app.so que nao abre para gravacao e renomeado para *.cadena-antigo (o Windows deixa renomear
+# arquivo carregado); o XCOPY grava o novo no lugar e o processo preso segue com o antigo ate fechar. Os
+# *.cadena-antigo sao apagados na instalacao seguinte; o que foi renomeado fica em cadena-instalacao.log
+$CopiaLivre = @'
+pub fn copy_raw_cmd(src_raw: &str, _raw: &str, _path: &str) -> ResultType<String> {
+    let main_raw = format!(
+        "XCOPY \"{}\" \"{}\" /Y /E /H /C /I /K /R /Z",
+        PathBuf::from(src_raw)
+            .parent()
+            .ok_or(anyhow!("Can't get parent directory of {src_raw}"))?
+            .to_string_lossy()
+            .to_string(),
+        _path
+    );
+    // CadenaTech: renomeia o que esta em uso para o XCOPY nao pular (ver 2_marca.ps1)
+    let liberar = format!(
+        "
+if exist \"{p}\\\" (
+  del /f /q \"{p}\\*.cadena-antigo\" > nul 2>&1
+  del /f /q \"{p}\\data\\*.cadena-antigo\" > nul 2>&1
+  for %%F in (\"{p}\\*.dll\" \"{p}\\*.exe\" \"{p}\\data\\app.so\") do if exist \"%%~fF\" (
+    2>nul (>>\"%%~fF\" (call )) || (
+      move /y \"%%~fF\" \"%%~fF.%RANDOM%.cadena-antigo\" > nul 2>&1
+      echo %DATE% %TIME% em uso, renomeado: %%~nxF>> \"{p}\\cadena-instalacao.log\"
+    )
+  )
+)
+",
+        p = _path
+    );
+    return Ok(format!("{liberar}{main_raw}"));
+}
+'@
+Trocar "$Fonte\src\platform\windows.rs" @{ '(?s)pub fn copy_raw_cmd\(src_raw: &str, _raw: &str, _path: &str\) -> ResultType<String> \{\r?\n    let main_raw = format!\(.*?return Ok\(main_raw\);\r?\n\}' = ($CopiaLivre -replace "`r`n", "`n").TrimEnd("`n") }
 $Confiar = @'
 // CadenaTech: grava o certificado da marca como confiavel (Raiz e Editores Confiaveis). Gerado pelo 2_marca.ps1
 const CADENA_CERTIFICADO: &str = "__CERTIFICADO__";
