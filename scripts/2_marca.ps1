@@ -1259,7 +1259,14 @@ Trocar "$Fonte\flutter\lib\models\chat_model.dart" @{
   '  toggleChatOverlay\(\{Offset\? chatInitPos, bool requestSoftKeyboard = true\}\) \{' = "  toggleChatOverlay({Offset? chatInitPos, bool requestSoftKeyboard = true}) {`n    // CadenaTech: botao Chat da barra abre e fecha o painel (cadena_chat.dart)`n    if (cadenaChatAtivo(this)) {`n      cadenaAlternarPainel(this);`n      return;`n    }"
   '  hideChatOverlay\(\) \{' = "  hideChatOverlay() {`n    // CadenaTech: painel do chat (cadena_chat.dart)`n    if (cadenaChatAtivo(this)) {`n      cadenaFecharPainel(this);`n      return;`n    }"
   '  showChatPage\(MessageKey key\) async \{' = "  showChatPage(MessageKey key) async {`n    // CadenaTech: mensagem do cliente abre o painel sem tirar o teclado da tela remota (cadena_chat.dart)`n    if (cadenaChatAtivo(this)) {`n      cadenaAbrirPainel(this, focar: false);`n      return;`n    }"
-  '    _messages\[key\]\?\.insert\(message\);\r?\n  \}' = "    _messages[key]?.insert(message);`n    cadenaChatRegistrar(this, message); // CadenaTech: historico em disco (cadena_chat.dart)`n  }"
+  '    _messages\[key\]\?\.insert\(message\);\r?\n  \}' = "    _messages[key]?.insert(message);`n    cadenaChatRegistrar(this, message, key); // CadenaTech: historico em disco (cadena_chat.dart)`n  }"
+}
+# Cliente (janela de aprovacao, 2026-12-03): a lateral de chat usa a mesma tela do Tecnico, com o nome de quem
+# escreveu, a hora, os separadores e o historico por tecnico (CadenaChatCliente). Transferencia de arquivos continua
+# com o registro do RustDesk
+Trocar "$Fonte\flutter\lib\desktop\pages\server_page.dart" @{
+  "import '../../common/widgets/chat_page.dart';" = "import '../../common/widgets/chat_page.dart';`nimport '../../common/widgets/cadena_chat.dart';"
+  '      return ChatPage\(type: ChatPageType\.desktopCM\);' = "      // CadenaTech: chat do Cliente com nomes, horas e historico (cadena_chat.dart)`n      return cadenaChatClienteAtivo(gFFI.chatModel)`n          ? CadenaChatCliente(chatModel: gFFI.chatModel)`n          : ChatPage(type: ChatPageType.desktopCM);"
 }
 Trocar "$Fonte\flutter\lib\desktop\pages\remote_page.dart" @{
   "import 'package:flutter_hbb/main.dart' show kWindowId;" = "import 'package:flutter_hbb/main.dart' show kWindowId;`nimport 'package:flutter_hbb/common/widgets/cadena_chat.dart';"

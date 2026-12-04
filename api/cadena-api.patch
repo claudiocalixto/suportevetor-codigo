@@ -80,10 +80,10 @@ index 3178ec3..e892241 100644
  
 diff --git a/backend/app/controller/admin/cadena.go b/backend/app/controller/admin/cadena.go
 new file mode 100644
-index 0000000..0e2c531
+index 0000000..d69c8cf
 --- /dev/null
 +++ b/backend/app/controller/admin/cadena.go
-@@ -0,0 +1,284 @@
+@@ -0,0 +1,285 @@
 +package admin
 +
 +// CadenaTech: telas do painel acrescentadas pelo CadenaTech.
@@ -121,10 +121,11 @@ index 0000000..0e2c531
 +	b.Handle("POST", "/connections/disconnect", "HandleDesconectar")
 +	b.Handle("GET", "/alarms/list", "HandleAlertas")
 +	b.Handle("GET", "/console/list", "HandleAcoesPainel")
-+	b.Handle("GET", "/ftp/padrao", "HandleFtpPadrao")           // cadena_ftp.go
++	b.Handle("GET", "/ftp/padrao", "HandleFtpPadrao")             // cadena_ftp.go
 +	b.Handle("POST", "/ftp/padrao/save", "HandleSalvarFtpPadrao") // cadena_ftp.go
-+	b.Handle("GET", "/bi/resumo", "HandleBiResumo")                // cadena_bi.go
-+	b.Handle("GET", "/bi/acessos", "HandleBiAcessos")              // cadena_bi.go
++	b.Handle("GET", "/bi/resumo", "HandleBiResumo")               // cadena_bi.go
++	b.Handle("GET", "/bi/acessos", "HandleBiAcessos")             // cadena_bi.go
++	b.Handle("GET", "/bi/chat", "HandleBiChat")                   // cadena_chat.go
 +}
 +
 +// HandleAcoesPainel: registro das acoes do painel (console_audit), do mais novo ao mais antigo
@@ -353,16 +354,16 @@ index 0000000..0e2c531
 +			tipo = "Conectando"
 +		}
 +		list = append(list, iris.Map{
-+			"id":           a.Id,
-+			"rustdesk_id":  a.RustdeskId,
-+			"hostname":     d.Hostname,
-+			"cliente":      d.Username,
-+			"tecnico_id":   tecnicoId,
-+			"tecnico_nome": tecnicoNome,
-+			"ip":           a.IP,
-+			"tipo":         tipo,
-+			"inicio":       a.CreatedAt.Format(config.TimeFormat),
-+			"minutos":      int(time.Since(a.CreatedAt).Minutes()),
++			"id":            a.Id,
++			"rustdesk_id":   a.RustdeskId,
++			"hostname":      d.Hostname,
++			"cliente":       d.Username,
++			"tecnico_id":    tecnicoId,
++			"tecnico_nome":  tecnicoNome,
++			"ip":            a.IP,
++			"tipo":          tipo,
++			"inicio":        a.CreatedAt.Format(config.TimeFormat),
++			"minutos":       int(time.Since(a.CreatedAt).Minutes()),
 +			"desconectando": desconexao.Pedido(a.RustdeskId, a.ConnId),
 +		})
 +	}
@@ -1324,7 +1325,7 @@ index 1f6a795..c78c4a7 100644
  	}
  	return mvc.Response{
 diff --git a/backend/app/controller/api/user.go b/backend/app/controller/api/user.go
-index 8241a1d..c47ec72 100644
+index 8241a1d..af74e26 100644
 --- a/backend/app/controller/api/user.go
 +++ b/backend/app/controller/api/user.go
 @@ -1,13 +1,12 @@
@@ -1342,11 +1343,12 @@ index 8241a1d..c47ec72 100644
  )
  
  type UserController struct {
-@@ -16,6 +15,27 @@ type UserController struct {
+@@ -16,6 +15,28 @@ type UserController struct {
  
  func (c *UserController) BeforeActivation(b mvc.BeforeActivation) {
  	b.Handle("POST", "/currentUser", "HandleCurrentUser")
 +	b.Handle("POST", "/cadena/ftp", "HandleCadenaFtp")
++	b.Handle("POST", "/cadena/chat", "HandleCadenaChat") // cadena_chat.go
 +}
 +
 +// HandleCadenaFtp entrega ao Tecnico logado o envio das gravacoes definido no painel: o do cadastro dele ou, sem
@@ -1370,7 +1372,7 @@ index 8241a1d..c47ec72 100644
  }
  
  func (c *UserController) HandleCurrentUser() mvc.Result {
-@@ -31,48 +51,14 @@ func (c *UserController) HandleCurrentUser() mvc.Result {
+@@ -31,48 +52,14 @@ func (c *UserController) HandleCurrentUser() mvc.Result {
  	}
  }
  
@@ -1425,7 +1427,7 @@ index 8241a1d..c47ec72 100644
  	}
  }
 diff --git a/backend/app/jobs.go b/backend/app/jobs.go
-index a891945..784461b 100644
+index a891945..f2d29ec 100644
 --- a/backend/app/jobs.go
 +++ b/backend/app/jobs.go
 @@ -1,6 +1,8 @@
@@ -1437,7 +1439,7 @@ index a891945..784461b 100644
  	"rustdesk-api-server-pro/app/model"
  	"rustdesk-api-server-pro/config"
  	"rustdesk-api-server-pro/db"
-@@ -26,10 +28,33 @@ func StartJobs(cfg *config.ServerConfig) {
+@@ -26,10 +28,35 @@ func StartJobs(cfg *config.ServerConfig) {
  	}
  	s.NewJob(gocron.DurationJob(time.Duration(cfg.JobsConfig.DeviceCheckJob.Duration)*time.Second), gocron.NewTask(func() {
  		expired := carbon.Now(cfg.Db.TimeZone).SubSeconds(30).ToDateTimeString()
@@ -1458,9 +1460,11 @@ index a891945..784461b 100644
 +			l, _ := dbEngine.Where("created_at < ?", corte).Delete(&model.Alarm{})
 +			p, _ := dbEngine.Where("created_at < ?", corte).Delete(&model.ConsoleAudit{})
 +			w, _ := dbEngine.Where("created_at < ?", corte).Delete(&model.WebhookEnvio{})
-+			if a+f+l+p+w > 0 {
-+				log.Printf("limpeza: %d acessos, %d transferencias, %d alertas, %d acoes do painel e %d envios do webhook com mais de %d dias",
-+					a, f, l, p, w, registros)
++			// o chat acompanha os acessos: mesmo prazo
++			m, _ := dbEngine.Where("enviada_em < ?", corte).Delete(&model.ChatMensagem{})
++			if a+f+l+p+w+m > 0 {
++				log.Printf("limpeza: %d acessos, %d transferencias, %d alertas, %d acoes do painel, %d envios do webhook e %d mensagens do chat com mais de %d dias",
++					a, f, l, p, w, m, registros)
 +			}
 +		}
 +		if dias > 0 {
@@ -1713,10 +1717,10 @@ index cd8b90a..64ad1f7 100644
  
 diff --git a/backend/cmd/migrar.go b/backend/cmd/migrar.go
 new file mode 100644
-index 0000000..b44813b
+index 0000000..a875586
 --- /dev/null
 +++ b/backend/cmd/migrar.go
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,161 @@
 +package cmd
 +
 +// CadenaTech: copia todos os dados de um banco para outro (ex.: SQLite -> PostgreSQL), mantendo ids e datas.
@@ -1761,6 +1765,7 @@ index 0000000..b44813b
 +		new(model.ConsoleAudit), // CadenaTech: acoes do painel
 +		new(model.WebhookEnvio), // CadenaTech: envios do webhook de eventos (N8N)
 +		new(model.Empresa),      // CadenaTech: empresas que agrupam os computadores
++		new(model.ChatMensagem), // CadenaTech: chat dos atendimentos (enviado pelo Tecnico e pelo Console)
 +	}
 +}
 +
@@ -3369,10 +3374,10 @@ index 0bf5641..5665949 100644
    "iframe-page": "/iframe-page/:url",
 diff --git a/soybean-admin/src/service/api/cadena.ts b/soybean-admin/src/service/api/cadena.ts
 new file mode 100644
-index 0000000..9f599fd
+index 0000000..a38547d
 --- /dev/null
 +++ b/soybean-admin/src/service/api/cadena.ts
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,266 @@
 +// CadenaTech: empresas, edicao dos dispositivos e acessos em andamento
 +// (backend: app/controller/admin/cadena.go e devices.go)
 +import { request } from '../request';
@@ -3514,6 +3519,24 @@ index 0000000..9f599fd
 +  nota: string;
 +  transferencias: number;
 +  gravacoes: { nome: string; tela: string; tamanho: number; url: string }[];
++  /** conta do tecnico (0 = nao descoberta) */
++  conta: number;
++  /** mensagens do chat gravadas para este acesso */
++  chat: number;
++}
++
++/** Mensagem do chat de um atendimento (enviada pelo Tecnico ou pelo Console) */
++export interface CadenaChatMensagem {
++  id: number;
++  quando: string;
++  do_tecnico: boolean;
++  tecnico: string;
++  cliente_nome: string;
++  texto: string;
++}
++
++export function fetchBiChat(params: { cliente: string; inicio: string; fim: string; conta: number }) {
++  return request<{ mensagens: CadenaChatMensagem[] }>({ url: '/bi/chat', params });
 +}
 +
 +export function fetchBiResumo(params: CadenaBiFiltro) {
@@ -7280,10 +7303,10 @@ index 0000000..bcc5d2a
 +}
 diff --git a/backend/app/controller/admin/cadena_bi.go b/backend/app/controller/admin/cadena_bi.go
 new file mode 100644
-index 0000000..d1198c4
+index 0000000..3b457ae
 --- /dev/null
 +++ b/backend/app/controller/admin/cadena_bi.go
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,313 @@
 +package admin
 +
 +import (
@@ -7557,7 +7580,8 @@ index 0000000..d1198c4
 +		}
 +	}
 +	registros := make([]iris.Map, 0, ate-de)
-+	for _, a := range lista[de:ate] {
++	chat := contarChat(c.Db, lista[de:ate]) // CadenaTech: mensagens do chat de cada acesso (cadena_chat.go)
++	for i, a := range lista[de:ate] {
 +		videos := make([]iris.Map, 0, len(a.Gravacoes))
 +		for _, g := range a.Gravacoes {
 +			videos = append(videos, iris.Map{"nome": g.Nome, "tela": g.Tela, "tamanho": g.Tamanho, "url": gravacoes.Link(g.Nome)})
@@ -7585,6 +7609,8 @@ index 0000000..d1198c4
 +			"nota":            a.Nota,
 +			"transferencias":  a.Transferencias,
 +			"gravacoes":       videos,
++			"conta":           a.Conta,
++			"chat":            chat[i],
 +		})
 +	}
 +	return c.Success(iris.Map{
@@ -7596,10 +7622,10 @@ index 0000000..d1198c4
 +}
 diff --git a/soybean-admin/src/views/bi/index.vue b/soybean-admin/src/views/bi/index.vue
 new file mode 100644
-index 0000000..4dc8116
+index 0000000..8ebecff
 --- /dev/null
 +++ b/soybean-admin/src/views/bi/index.vue
-@@ -0,0 +1,694 @@
+@@ -0,0 +1,789 @@
 +<script setup lang="tsx">
 +// CadenaTech: B.I. dos atendimentos. Sintetico (totais, por tecnico, por dia, dia x hora, clientes e empresas) e
 +// detalhado (um acesso por linha). Regras na API (app/cadenabi): atendimento = acesso com tecnico; os computadores
@@ -7613,7 +7639,9 @@ index 0000000..4dc8116
 +  type CadenaBiAcesso,
 +  type CadenaBiLinha,
 +  type CadenaBiResumo,
++  type CadenaChatMensagem,
 +  fetchBiAcessos,
++  fetchBiChat,
 +  fetchBiResumo
 +} from '@/service/api/cadena';
 +import { cadenaBaixarCsv } from '@/utils/cadena-csv';
@@ -7906,6 +7934,20 @@ index 0000000..4dc8116
 +        <span class="opacity-40">—</span>
 +      )
 +  },
++  {
++    key: 'chat',
++    title: 'Chat',
++    width: 100,
++    align: 'center',
++    render: row =>
++      row.chat ? (
++        <NButton size="tiny" type="primary" ghost onClick={() => abrirChat(row)}>
++          {`Ver (${row.chat})`}
++        </NButton>
++      ) : (
++        <span class="opacity-40">—</span>
++      )
++  },
 +  { key: 'nota', title: 'Nota', minWidth: 160, ellipsis: { tooltip: true }, render: row => row.nota || '' },
 +  { key: 'ip', title: 'IP', width: 120 }
 +];
@@ -7951,6 +7993,32 @@ index 0000000..4dc8116
 +    null
 +  );
 +  modalVideo.value = true;
++}
++
++// Chat do atendimento: mensagens que o Tecnico/Console enviou para a API durante o acesso
++const modalChat = ref(false);
++const acessoChat = ref<CadenaBiAcesso | null>(null);
++const mensagensChat = ref<CadenaChatMensagem[]>([]);
++const carregandoChat = ref(false);
++async function abrirChat(row: CadenaBiAcesso) {
++  acessoChat.value = row;
++  mensagensChat.value = [];
++  modalChat.value = true;
++  carregandoChat.value = true;
++  const { data, error } = await fetchBiChat({
++    cliente: row.cliente,
++    inicio: row.inicio,
++    fim: row.aberto ? '' : row.fim,
++    conta: row.conta
++  });
++  carregandoChat.value = false;
++  if (!error && data) mensagensChat.value = data.mensagens;
++}
++function horaChat(s: string) {
++  return s.slice(11, 16);
++}
++function diaChat(s: string) {
++  return `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}`;
 +}
 +
 +// ---------------------------------------------------------------- carga e CSV
@@ -8240,7 +8308,7 @@ index 0000000..4dc8116
 +            :data="detalhe.registros"
 +            :loading="detalhe.carregando"
 +            :pagination="paginacao"
-+            :scroll-x="1350"
++            :scroll-x="1450"
 +            size="small"
 +            :row-key="r => r.id"
 +          />
@@ -8269,10 +8337,63 @@ index 0000000..4dc8116
 +        </NSpace>
 +      </div>
 +    </NModal>
++
++    <NModal
++      v-model:show="modalChat"
++      preset="card"
++      :title="acessoChat ? `Chat · ${acessoChat.tecnico} → ${acessoChat.cliente_nome || acessoChat.cliente}` : 'Chat'"
++      class="w-640px max-w-95vw"
++    >
++      <div v-if="acessoChat" class="mb-12px text-12px opacity-60">
++        {{ dataHora(acessoChat.inicio) }}{{ acessoChat.fim ? ` até ${dataHora(acessoChat.fim)}` : ' · em andamento' }}
++        · ID {{ acessoChat.cliente }}
++      </div>
++      <NSpin :show="carregandoChat">
++        <div class="chat max-h-60vh min-h-120px overflow-y-auto pr-4px">
++          <div v-if="!carregandoChat && mensagensChat.length === 0" class="py-40px text-center opacity-60">
++            Nenhuma mensagem gravada neste acesso
++          </div>
++          <template v-for="(m, i) in mensagensChat" :key="m.id">
++            <div
++              v-if="i === 0 || diaChat(m.quando) !== diaChat(mensagensChat[i - 1].quando)"
++              class="my-8px text-center text-11px opacity-60"
++            >
++              {{ diaChat(m.quando) }}
++            </div>
++            <div class="mb-8px flex" :class="m.do_tecnico ? 'justify-end' : 'justify-start'">
++              <div class="max-w-80%">
++                <div class="mb-2px text-11px font-600 opacity-70" :class="m.do_tecnico ? 'text-right' : ''">
++                  {{ m.do_tecnico ? m.tecnico || 'Técnico' : m.cliente_nome || 'Cliente' }}
++                </div>
++                <div class="bolha" :class="m.do_tecnico ? 'bolha-tecnico' : 'bolha-cliente'">
++                  <div class="whitespace-pre-wrap break-words">{{ m.texto }}</div>
++                  <div class="mt-2px text-right text-10px opacity-70">{{ horaChat(m.quando) }}</div>
++                </div>
++              </div>
++            </div>
++          </template>
++        </div>
++      </NSpin>
++    </NModal>
 +  </div>
 +</template>
 +
 +<style scoped>
++.bolha {
++  padding: 7px 11px;
++  border-radius: 12px;
++  font-size: 13.5px;
++  line-height: 1.4;
++}
++.bolha-tecnico {
++  --uno: bg-primary;
++  color: #fff;
++  border-top-right-radius: 3px;
++}
++.bolha-cliente {
++  background-color: rgb(128 128 128 / 14%);
++  border-top-left-radius: 3px;
++}
 +.mapa {
 +  border-collapse: separate;
 +  border-spacing: 2px;
@@ -10158,3 +10279,240 @@ index 0000000..2c303f5
 +  background-color: #26deca;
 +}
 +</style>
+diff --git a/backend/app/model/cadena_chat.go b/backend/app/model/cadena_chat.go
+new file mode 100644
+index 0000000..867aa71
+--- /dev/null
++++ b/backend/app/model/cadena_chat.go
+@@ -0,0 +1,25 @@
++package model
++
++import "time"
++
++// CadenaTech: mensagens do chat dos atendimentos. O Tecnico e o Console enviam cada mensagem (as do tecnico e as do
++// cliente) para /api/cadena/chat com o token da conta; o painel mostra a conversa de cada acesso pelo computador do
++// cliente e pelo horario do acesso. Uid vem do programa e evita gravar duas vezes a mesma mensagem (reenvio)
++type ChatMensagem struct {
++	Id          int       `xorm:"'id' int notnull pk autoincr"`
++	Uid         string    `xorm:"'uid' varchar(120) notnull unique"`
++	UserId      int       `xorm:"'user_id' int notnull default 0 index"`
++	Tecnico     string    `xorm:"'tecnico' varchar(100) default ''"`
++	TecnicoPc   string    `xorm:"'tecnico_pc' varchar(64) default ''"`
++	Cliente     string    `xorm:"'cliente' varchar(64) notnull index"`
++	ClienteNome string    `xorm:"'cliente_nome' varchar(255) default ''"`
++	Sessao      string    `xorm:"'sessao' varchar(100) default '' index"`
++	DoTecnico   bool      `xorm:"'do_tecnico' bool notnull default false"`
++	Texto       string    `xorm:"'texto' text notnull"`
++	EnviadaEm   time.Time `xorm:"'enviada_em' datetime notnull index"`
++	CreatedAt   time.Time `xorm:"'created_at' datetime created"`
++}
++
++func (m *ChatMensagem) TableName() string {
++	return "cadena_chat"
++}
+diff --git a/backend/app/controller/api/cadena_chat.go b/backend/app/controller/api/cadena_chat.go
+new file mode 100644
+index 0000000..ac905eb
+--- /dev/null
++++ b/backend/app/controller/api/cadena_chat.go
+@@ -0,0 +1,115 @@
++package api
++
++import (
++	"strings"
++	"time"
++	"unicode/utf8"
++
++	"rustdesk-api-server-pro/app/model"
++
++	"github.com/kataras/iris/v12"
++	"github.com/kataras/iris/v12/mvc"
++)
++
++// CadenaTech: o Tecnico e o Console enviam aqui as mensagens do chat de cada atendimento (as do tecnico e as do
++// cliente), com o token da conta. Uma mensagem que ja existe (mesmo uid) e ignorada: o programa reenvia o que nao
++// conseguiu enviar antes
++
++const (
++	chatMaxPorEnvio = 200
++	chatMaxTexto    = 8000
++)
++
++type chatMensagemForm struct {
++	Uid         string `json:"uid"`
++	Cliente     string `json:"cliente"`
++	ClienteNome string `json:"cliente_nome"`
++	Sessao      string `json:"sessao"`
++	DoTecnico   bool   `json:"tec"`
++	Nome        string `json:"nome"` // nome do tecnico mostrado no programa (operador da conta)
++	Texto       string `json:"texto"`
++	Quando      int64  `json:"q"` // milissegundos desde 1970
++}
++
++type chatEnvioForm struct {
++	Mensagens []chatMensagemForm `json:"mensagens"`
++}
++
++func cortar(s string, max int) string {
++	s = strings.TrimSpace(s)
++	if len(s) <= max {
++		return s
++	}
++	s = s[:max]
++	for !utf8.ValidString(s) {
++		s = s[:len(s)-1]
++	}
++	return s
++}
++
++func (c *UserController) HandleCadenaChat() mvc.Result {
++	var f chatEnvioForm
++	if err := c.Ctx.ReadJSON(&f); err != nil {
++		c.Ctx.StatusCode(iris.StatusBadRequest)
++		return mvc.Response{Object: iris.Map{"error": "json invalido"}}
++	}
++	if len(f.Mensagens) > chatMaxPorEnvio {
++		f.Mensagens = f.Mensagens[:chatMaxPorEnvio]
++	}
++	user := c.GetUser()
++	pc := ""
++	if t := c.GetAuthToken(); t != nil {
++		pc = t.RustdeskId
++	}
++	agora := time.Now()
++	gravadas, repetidas := 0, 0
++	for _, m := range f.Mensagens {
++		uid := cortar(m.Uid, 120)
++		texto := cortar(m.Texto, chatMaxTexto)
++		cliente := cortar(m.Cliente, 64)
++		if uid == "" || texto == "" || cliente == "" {
++			continue
++		}
++		if ok, _ := c.Db.Where("uid = ?", uid).Exist(&model.ChatMensagem{}); ok {
++			repetidas++
++			continue
++		}
++		quando := agora
++		if m.Quando > 0 {
++			q := time.UnixMilli(m.Quando)
++			// relogio do tecnico muito errado: fica a hora da chegada
++			if d := q.Sub(agora); d < 24*time.Hour && d > -45*24*time.Hour {
++				quando = q
++			}
++		}
++		nome := cortar(m.Nome, 100)
++		if nome == "" && user != nil {
++			nome = user.Name
++		}
++		reg := model.ChatMensagem{
++			Uid:         uid,
++			Tecnico:     nome,
++			TecnicoPc:   cortar(pc, 64),
++			Cliente:     strings.ReplaceAll(cliente, " ", ""),
++			ClienteNome: cortar(m.ClienteNome, 255),
++			Sessao:      cortar(m.Sessao, 100),
++			DoTecnico:   m.DoTecnico,
++			Texto:       texto,
++			EnviadaEm:   quando,
++		}
++		if user != nil {
++			reg.UserId = user.Id
++		}
++		if _, err := c.Db.Insert(&reg); err != nil {
++			// outro envio gravou a mesma ao mesmo tempo (uid unico)
++			if ok, _ := c.Db.Where("uid = ?", uid).Exist(&model.ChatMensagem{}); ok {
++				repetidas++
++				continue
++			}
++			c.Ctx.StatusCode(iris.StatusInternalServerError)
++			return mvc.Response{Object: iris.Map{"error": "falha ao gravar", "gravadas": gravadas}}
++		}
++		gravadas++
++	}
++	return mvc.Response{Object: iris.Map{"gravadas": gravadas, "repetidas": repetidas}}
++}
+diff --git a/backend/app/controller/admin/cadena_chat.go b/backend/app/controller/admin/cadena_chat.go
+new file mode 100644
+index 0000000..17e452a
+--- /dev/null
++++ b/backend/app/controller/admin/cadena_chat.go
+@@ -0,0 +1,79 @@
++package admin
++
++import (
++	"time"
++
++	"rustdesk-api-server-pro/app/cadenabi"
++	"rustdesk-api-server-pro/app/model"
++	"rustdesk-api-server-pro/config"
++
++	"github.com/kataras/iris/v12"
++	"github.com/kataras/iris/v12/mvc"
++	"xorm.io/xorm"
++)
++
++// CadenaTech: chat dos atendimentos no painel. As mensagens chegam pelo Tecnico e pelo Console
++// (api/cadena_chat.go) e sao ligadas ao acesso pelo computador do cliente e pelo horario do acesso (com uma folga,
++// porque o relogio do tecnico e o do servidor nao batem ao segundo). Com a conta conhecida, so as do tecnico dela.
++//   GET /admin/bi/chat?cliente=&inicio=&fim=&conta=  mensagens de um acesso (fim vazio = em andamento)
++
++const chatFolga = 2 * time.Minute
++
++func chatJanela(inicio, fim time.Time, aberto bool) (time.Time, time.Time) {
++	de := inicio.Add(-chatFolga)
++	ate := fim.Add(chatFolga)
++	if aberto || fim.Year() <= 1970 {
++		ate = time.Now().Add(chatFolga)
++	}
++	return de, ate
++}
++
++func chatConsulta(db *xorm.Engine, cliente string, conta int, de, ate time.Time) *xorm.Session {
++	s := db.Where("cliente = ? and enviada_em >= ? and enviada_em <= ?", cliente,
++		de.Format(config.TimeFormat), ate.Format(config.TimeFormat))
++	if conta > 0 {
++		s = s.And("user_id = ?", conta)
++	}
++	return s
++}
++
++// contarChat devolve quantas mensagens cada acesso tem (mesma ordem da lista)
++func contarChat(db *xorm.Engine, lista []cadenabi.Acesso) []int {
++	r := make([]int, len(lista))
++	for i, a := range lista {
++		de, ate := chatJanela(a.Inicio, a.Fim, a.Aberto)
++		n, _ := chatConsulta(db, a.Cliente, a.Conta, de, ate).Count(&model.ChatMensagem{})
++		r[i] = int(n)
++	}
++	return r
++}
++
++func (c *CadenaController) HandleBiChat() mvc.Result {
++	cliente := c.Ctx.URLParamDefault("cliente", "")
++	if cliente == "" {
++		return c.Error(nil, "cliente")
++	}
++	inicio, err := time.ParseInLocation(config.TimeFormat, c.Ctx.URLParamDefault("inicio", ""), time.Local)
++	if err != nil {
++		return c.Error(nil, "inicio")
++	}
++	fim, errFim := time.ParseInLocation(config.TimeFormat, c.Ctx.URLParamDefault("fim", ""), time.Local)
++	de, ate := chatJanela(inicio, fim, errFim != nil)
++	var lista []model.ChatMensagem
++	if err := chatConsulta(c.Db, cliente, c.Ctx.URLParamIntDefault("conta", 0), de, ate).
++		Asc("enviada_em", "id").Limit(2000).Find(&lista); err != nil {
++		return c.Error(nil, err.Error())
++	}
++	msgs := make([]iris.Map, 0, len(lista))
++	for _, m := range lista {
++		msgs = append(msgs, iris.Map{
++			"id":           m.Id,
++			"quando":       m.EnviadaEm.Format(config.TimeFormat),
++			"do_tecnico":   m.DoTecnico,
++			"tecnico":      m.Tecnico,
++			"cliente_nome": m.ClienteNome,
++			"texto":        m.Texto,
++		})
++	}
++	return c.Success(iris.Map{"mensagens": msgs}, "ok")
++}

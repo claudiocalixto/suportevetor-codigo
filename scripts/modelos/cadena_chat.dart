@@ -18,7 +18,10 @@
 //  3. Historico gravado em disco por computador (<suporte>/cadena_chat/<id>.json, 30 dias, ate 400 mensagens).
 //  4. Cada mensagem tem o nome de quem escreveu (operador da conta da API ou o computador do cliente) e a hora,
 //     com separadores de dia e de atendimento.
-// No Cliente (janela de aprovacao, --cm) nada daqui roda: cadenaChatAtivo() e falso.
+// No Cliente (janela de aprovacao, --cm), desde 2026-12-03, a lateral de chat usa a mesma tela (CadenaChatCliente,
+// ligado no server_page.dart): nome de quem escreveu, hora, separadores de dia e de atendimento e historico em disco
+// por tecnico. As mensagens do proprio cliente ficam a direita, como "Voce". O painel, o flutuante e a janela
+// separada sao so do Tecnico e do Console (cadenaChatAtivo).
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -38,6 +41,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/user_model.dart';
 import 'package:flutter_hbb/theme/style_manager.dart';
 import 'package:get/get.dart';
+import 'package:flutter_hbb/utils/http_service.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 const int _kMaxMensagens = 400;
@@ -96,6 +100,10 @@ const String _kFechou = 'cadena_chat_fechou'; // chat -> dona: janela fechada (a
 /// Verdadeiro no Tecnico e no Console (so acessam), no desktop, fora da janela de aprovacao
 bool cadenaChatAtivo(ChatModel m) =>
     isDesktop && !m.isConnManager && bind.isOutgoingOnly();
+
+/// Verdadeiro no Cliente (so recebe acesso), na janela de aprovacao do desktop
+bool cadenaChatClienteAtivo(ChatModel m) =>
+    isDesktop && m.isConnManager && !bind.isOutgoingOnly();
 
 String _sessao(ChatModel m) => m.parent.target?.sessionId.toString() ?? '';
 
@@ -464,8 +472,13 @@ CadenaConversa cadenaConversa(ChatModel m) {
   return c;
 }
 
-/// Chamado pelo ChatModel.insertMessage: grava cada mensagem enviada ou recebida e repassa a janela do chat
-void cadenaChatRegistrar(ChatModel m, ChatMessage msg) {
+/// Chamado pelo ChatModel.insertMessage: grava cada mensagem enviada ou recebida e repassa a janela do chat. key e a
+/// conversa (tecnico + conexao) na janela de aprovacao do Cliente
+void cadenaChatRegistrar(ChatModel m, ChatMessage msg, [MessageKey? key]) {
+  if (key != null && cadenaChatClienteAtivo(m)) {
+    _registrarNoCliente(m, msg, key);
+    return;
+  }
   if (!cadenaChatAtivo(m)) return;
   final ffi = m.parent.target;
   if (ffi == null || msg.text.trim().isEmpty) return;
@@ -479,6 +492,7 @@ void cadenaChatRegistrar(ChatModel m, ChatMessage msg) {
     sessao: s,
   );
   cadenaConversa(m).adicionar(nova);
+  _paraApi(ffi, nova);
   if (!doTecnico && (!cadenaPainelAberto(m).value || _min(m).value)) {
     _lidas(m).value++;
   }
@@ -489,10 +503,232 @@ void cadenaChatRegistrar(ChatModel m, ChatMessage msg) {
   }
 }
 
+// ---------------------------------------------------------------- envio para a API (banco de dados)
+//
+// Cada mensagem do atendimento (do tecnico e do cliente) vai para /api/cadena/chat com o token da conta logada, e o
+// painel mostra a conversa no B.I. O que nao foi enviado (sem internet, API fora, sem login) fica numa fila em disco,
+// <suporte>/cadena_chat/_envio/<sessao>.json, e e reenviado a cada minuto e quando o programa abre de novo. A API
+// ignora a mensagem que ja tem (mesmo uid), entao reenviar nao duplica.
+
+const int _kEnvioLote = 100;
+final Map<String, Map<String, dynamic>> _fila = {}; // uid -> mensagem
+bool _filaLida = false;
+bool _enviando = false;
+Timer? _novaTentativa;
+
+String _uid(CadenaMensagem m) =>
+    '${m.sessao}-${m.quando.millisecondsSinceEpoch}-${m.doTecnico ? 't' : 'c'}-${m.texto.length}';
+
+Future<Directory> _pastaEnvio() async {
+  final base = await getApplicationSupportDirectory();
+  return Directory('${base.path}${Platform.pathSeparator}cadena_chat'
+      '${Platform.pathSeparator}_envio');
+}
+
+String _arquivoSessao(String sessao) =>
+    '${sessao.replaceAll(RegExp(r'[^0-9A-Za-z_-]'), '_')}.json';
+
+void _paraApi(FFI ffi, CadenaMensagem m) {
+  final uid = _uid(m);
+  _fila[uid] = {
+    'uid': uid,
+    'cliente': ffi.id,
+    'cliente_nome': cadenaNomeCliente(ffi),
+    'sessao': m.sessao,
+    'tec': m.doTecnico,
+    'nome': cadenaNomeTecnico(),
+    'texto': m.texto,
+    'q': m.quando.millisecondsSinceEpoch,
+  };
+  () async {
+    await _lerFila();
+    await _gravarFila({m.sessao});
+    await _enviarFila();
+  }();
+}
+
+/// Abre a fila deixada por execucoes anteriores (uma vez por janela) e tenta enviar
+void cadenaChatIniciarEnvio() {
+  if (_filaLida) return;
+  () async {
+    await _lerFila();
+    await _enviarFila();
+  }();
+}
+
+Future<void> _lerFila() async {
+  if (_filaLida) return;
+  _filaLida = true;
+  try {
+    final pasta = await _pastaEnvio();
+    if (!await pasta.exists()) return;
+    await for (final f in pasta.list()) {
+      if (f is! File || !f.path.endsWith('.json')) continue;
+      try {
+        final lista = jsonDecode(await f.readAsString());
+        if (lista is! List) continue;
+        for (final j in lista) {
+          if (j is Map && j['uid'] is String) {
+            _fila.putIfAbsent(j['uid'], () => Map<String, dynamic>.from(j));
+          }
+        }
+      } catch (_) {}
+    }
+  } catch (e) {
+    debugPrint('CadenaTech: fila do chat: $e');
+  }
+}
+
+/// Grava em disco o que ainda falta enviar das sessoes indicadas (apaga o arquivo da sessao que ficou vazia)
+Future<void> _gravarFila(Set<String> sessoes) async {
+  try {
+    final pasta = await _pastaEnvio();
+    for (final s in sessoes) {
+      final itens = _fila.values.where((j) => j['sessao'] == s).toList();
+      final f = File('${pasta.path}${Platform.pathSeparator}${_arquivoSessao(s)}');
+      if (itens.isEmpty) {
+        if (await f.exists()) await f.delete();
+        continue;
+      }
+      await pasta.create(recursive: true);
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(jsonEncode(itens), flush: true);
+      await tmp.rename(f.path);
+    }
+  } catch (e) {
+    debugPrint('CadenaTech: gravar a fila do chat: $e');
+  }
+}
+
+Future<void> _enviarFila() async {
+  if (_enviando || _fila.isEmpty) return;
+  _enviando = true;
+  _novaTentativa?.cancel();
+  try {
+    while (_fila.isNotEmpty) {
+      // sem conta logada nao ha para quem enviar: espera o login
+      if (bind.mainGetLocalOption(key: 'access_token').isEmpty) break;
+      final lote = _fila.values.take(_kEnvioLote).toList();
+      final url = await bind.mainGetApiServer();
+      if (url.isEmpty) break;
+      // O http_service do RustDesk (que respeita o proxy) guarda a resposta pelo endereco: o "j" deixa cada pedido
+      // com endereco proprio, porque varias janelas do programa podem enviar ao mesmo tempo. Sem timeout aqui: o
+      // lado em Rust ja tem o dele e precisa terminar
+      final r = await http.post(
+          Uri.parse('$url/api/cadena/chat'
+              '?j=${kWindowId ?? 0}-${DateTime.now().microsecondsSinceEpoch}'),
+          headers: {...getHttpHeaders(), 'Content-Type': 'application/json'},
+          body: jsonEncode({'mensagens': lote}));
+      if (r.statusCode != 200) {
+        debugPrint('CadenaTech: envio do chat: HTTP ${r.statusCode}');
+        break;
+      }
+      final sessoes = <String>{};
+      for (final j in lote) {
+        _fila.remove(j['uid']);
+        sessoes.add('${j['sessao']}');
+      }
+      await _gravarFila(sessoes);
+    }
+  } catch (e) {
+    debugPrint('CadenaTech: envio do chat: $e');
+  } finally {
+    _enviando = false;
+    if (_fila.isNotEmpty) {
+      _novaTentativa = Timer(const Duration(minutes: 1), _enviarFila);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- Cliente (janela de aprovacao)
+
+// connId recomeca a cada vez que o programa abre: junto com a hora em que o programa abriu, marca o atendimento
+final int _inicioDoPrograma = DateTime.now().millisecondsSinceEpoch;
+String _sessaoCm(MessageKey k) => '${k.connId}-$_inicioDoPrograma';
+
+final Map<String, CadenaConversa> _conversasCm = {};
+
+/// Conversa do cliente com um tecnico (pelo ID do tecnico), com o historico do disco
+CadenaConversa _conversaCm(String peerId) =>
+    _conversasCm.putIfAbsent(peerId, () => CadenaConversa(peerId)..carregar());
+
+/// Nome do tecnico: o que o programa dele manda (operador da conta da API ou o nome definido nele)
+String _nomeDoTecnico(MessageKey k) {
+  for (final c in gFFI.serverModel.clients) {
+    if (c.id == k.connId && c.name.trim().isNotEmpty) return c.name.trim();
+  }
+  return 'Técnico';
+}
+
+void _registrarNoCliente(ChatModel m, ChatMessage msg, MessageKey key) {
+  if (msg.text.trim().isEmpty || key.peerId.isEmpty) return;
+  final doCliente = msg.user.id == m.me.id;
+  _conversaCm(key.peerId).adicionar(CadenaMensagem(
+    texto: msg.text,
+    doTecnico: !doCliente,
+    nome: doCliente ? 'Você' : _nomeDoTecnico(key),
+    quando: msg.createdAt,
+    sessao: _sessaoCm(key),
+  ));
+}
+
+class _FonteCliente implements _Fonte {
+  final ChatModel m;
+  final MessageKey k;
+  _FonteCliente(this.m, this.k);
+  @override
+  bool get ladoCliente => true;
+  @override
+  RxList<CadenaMensagem> get mensagens => _conversaCm(k.peerId).mensagens;
+  @override
+  String get nomeCliente => _nomeDoTecnico(k);
+  @override
+  String get idCliente => k.peerId;
+  @override
+  String get usuario => '';
+  @override
+  String get sessao => _sessaoCm(k);
+  @override
+  FocusNode get foco => m.inputNode;
+  @override
+  TextEditingController get texto => m.textController;
+  @override
+  final RxBool encerrado = false.obs;
+  @override
+  void enviar() {
+    final t = m.textController.text;
+    if (t.trim().isEmpty) return;
+    m.send(ChatMessage(text: t, user: m.me, createdAt: DateTime.now()));
+    m.textController.clear();
+  }
+}
+
+/// Lateral de chat da janela de aprovacao do Cliente (no lugar do ChatPage do RustDesk)
+class CadenaChatCliente extends StatelessWidget {
+  final ChatModel chatModel;
+  const CadenaChatCliente({Key? key, required this.chatModel})
+      : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    cadenaCarregarEstilo();
+    final k = chatModel.currentKey;
+    if (k.peerId.isEmpty) return const SizedBox.shrink();
+    return _CadenaChatVista(
+      key: ValueKey('cm-${k.peerId}-${k.connId}'),
+      fonte: _FonteCliente(chatModel, k),
+      acoes: const [],
+      borda: false,
+    );
+  }
+}
+
 // ---------------------------------------------------------------- fonte de dados da tela
 
-/// O que a tela do chat precisa, venha da janela do acesso (painel) ou da janela propria
+/// O que a tela do chat precisa, venha da janela do acesso (painel), da janela propria ou da janela do Cliente
 abstract class _Fonte {
+  /// Na janela do Cliente: as mensagens do tecnico ficam a esquerda e as do cliente a direita
+  bool get ladoCliente;
   RxList<CadenaMensagem> get mensagens;
   String get nomeCliente;
   String get idCliente;
@@ -508,6 +744,8 @@ class _FontePainel implements _Fonte {
   final FFI ffi;
   _FontePainel(this.ffi);
   ChatModel get _m => ffi.chatModel;
+  @override
+  bool get ladoCliente => false;
   @override
   RxList<CadenaMensagem> get mensagens => cadenaConversa(_m).mensagens;
   @override
@@ -552,6 +790,7 @@ Widget cadenaComChat(FFI ffi, Widget remoto) {
   final m = ffi.chatModel;
   if (!cadenaChatAtivo(m)) return remoto;
   cadenaCarregarEstilo();
+  cadenaChatIniciarEnvio(); // reenvia a API o que ficou de execucoes anteriores
   return Stack(
     children: [
       Positioned.fill(
@@ -1065,6 +1304,8 @@ class _JanelaChat with MultiWindowListener implements _Fonte {
   final RxInt _versao = 0.obs; // troca de conversa (janela reaproveitada)
 
   @override
+  bool get ladoCliente => false;
+  @override
   late final FocusNode foco;
   @override
   final TextEditingController texto = TextEditingController();
@@ -1422,6 +1663,7 @@ class _CadenaChatVistaState extends State<_CadenaChatVista> {
                   const SizedBox(width: 5),
                   Flexible(
                     child: Text(
+                      '${_f.ladoCliente ? 'Suporte técnico · ' : ''}'
                       'ID ${formatID(_f.idCliente)}'
                       '${usuario.isNotEmpty && usuario != nome ? ' · $usuario' : ''}',
                       maxLines: 1,
@@ -1513,8 +1755,11 @@ class _CadenaChatVistaState extends State<_CadenaChatVista> {
                       fontWeight: FontWeight.w600)),
               const SizedBox(height: 6),
               Text(
-                'O que você escrever aqui aparece para o cliente na janela do suporte. '
-                'A conversa fica guardada neste computador.',
+                _f.ladoCliente
+                    ? 'Escreva aqui para falar com o técnico que está atendendo você. '
+                        'A conversa fica guardada neste computador.'
+                    : 'O que você escrever aqui aparece para o cliente na janela do suporte. '
+                        'A conversa fica guardada neste computador.',
                 textAlign: TextAlign.center,
                 style:
                     TextStyle(color: p.textoSuave, fontSize: 12, height: 1.4),
@@ -1562,7 +1807,8 @@ class _CadenaChatVistaState extends State<_CadenaChatVista> {
 
   Widget _mensagem(CadenaMensagem m, bool agrupa, bool anterior,
       CadenaPaleta p, double largura) {
-    final meu = m.doTecnico;
+    // Tecnico: as mensagens dele a direita. Cliente: as do cliente a direita e as do tecnico a esquerda
+    final meu = _f.ladoCliente ? !m.doTecnico : m.doTecnico;
     final corBolha = meu ? p.destaque : p.superficie;
     final corTexto = meu ? Colors.white : p.texto;
     const r = Radius.circular(12);
@@ -1603,7 +1849,9 @@ class _CadenaChatVistaState extends State<_CadenaChatVista> {
         : Padding(
             padding: const EdgeInsets.only(bottom: 4, left: 2, right: 2),
             child: Text(
-              meu ? '${m.nome} (você)' : m.nome,
+              meu
+                  ? (_f.ladoCliente ? 'Você' : '${m.nome} (você)')
+                  : m.nome,
               style: TextStyle(
                   color: meu ? p.textoSuave : p.destaque,
                   fontSize: 11.5,
@@ -1647,7 +1895,9 @@ class _CadenaChatVistaState extends State<_CadenaChatVista> {
                     isDense: true,
                     hintText: bloqueado
                         ? 'Acesso encerrado'
-                        : 'Escreva uma mensagem para o cliente…',
+                        : _f.ladoCliente
+                            ? 'Escreva uma mensagem para o técnico…'
+                            : 'Escreva uma mensagem para o cliente…',
                     hintStyle: TextStyle(color: p.textoSuave, fontSize: 13),
                     filled: true,
                     fillColor: p.superficie,
