@@ -58,7 +58,7 @@ function Para-Tis([string]$s) {
 & git -C "$Fonte\libs\hbb_common" checkout --quiet .
 & git -C $Fonte checkout --quiet -- . ':!libs/hbb_common'
 # Modulo de FTP de execucoes anteriores (arquivo novo: o checkout nao o apaga; vetor_ftp.rs e o nome antigo)
-foreach ($novo in 'src\cadena_ftp.rs', 'src\vetor_ftp.rs') {
+foreach ($novo in 'src\cadena_ftp.rs', 'src\vetor_ftp.rs', 'src\cadena_desenho.rs') {
   if (Test-Path "$Fonte\$novo") {
     & git -C $Fonte rm --cached --quiet --ignore-unmatch ($novo.Replace('\', '/'))
     Remove-Item -Force "$Fonte\$novo"
@@ -1494,5 +1494,48 @@ html {
 "@
 Trocar "$Fonte\src\ui\index.css" @{
   'html \{\r?\n    background-color: transparent;\r?\n\}' = ($CssCliente -replace "`r`n", "`n").TrimEnd("`n")
+}
+
+# Desenhar na tela do cliente (2026-12-03), como o quadro do AnyDesk. O Console tem o botao "Desenhar na tela" na
+# barra do acesso e a barra de ferramentas por cima da imagem (cadena_desenho.dart); cada forma vai como JSON na
+# mensagem nova cadena_desenho (campo 900 do Message) pela sessao (session_set_common, sem mexer na ponte
+# Flutter/Rust). O Cliente mostra as formas na janela transparente que o RustDesk ja usa para o cursor do tecnico
+# (src/whiteboard, processo --whiteboard), so no Windows 10 ou mais novo (cadena_desenho.rs)
+$DesenhoRs = [IO.File]::ReadAllText("$PSScriptRoot\modelos\cadena_desenho.rs", [Text.Encoding]::UTF8)
+[IO.File]::WriteAllText("$Fonte\src\cadena_desenho.rs", ($DesenhoRs -replace "`r`n", "`n"), (New-Object Text.UTF8Encoding $false))
+& git -C $Fonte add -N src/cadena_desenho.rs
+Copy-Item -Force "$PSScriptRoot\modelos\cadena_desenho.dart" "$Fonte\flutter\lib\common\widgets\cadena_desenho.dart"
+& git -C $Fonte add -N flutter/lib/common/widgets/cadena_desenho.dart
+Trocar "$Fonte\libs\base\protos\message.proto" @{
+  '    OSLogin os_login = 34;' = "    OSLogin os_login = 34;`n    // CadenaTech: desenho do tecnico na tela do cliente (JSON, cadena_desenho.rs)`n    string cadena_desenho = 900;"
+}
+Trocar "$Fonte\src\lib.rs" @{
+  '(?m)^mod whiteboard;' = "mod whiteboard;`n#[cfg(not(any(target_os = `"android`", target_os = `"ios`")))]`nmod cadena_desenho;"
+}
+Trocar "$Fonte\src\ui_session_interface.rs" @{
+  '    pub fn send_chat\(&self, text: String\) \{' = "    // CadenaTech: desenho do tecnico na tela do cliente (cadena_desenho.dart / cadena_desenho.rs)`n    pub fn cadena_desenho(&self, json: String) {`n        #[cfg(not(any(target_os = `"android`", target_os = `"ios`")))]`n        crate::cadena_desenho::registrar_envio(self.lc.read().unwrap().get_id(), json.len(), self.sender.read().unwrap().is_some());`n        let mut msg_out = Message::new();`n        msg_out.set_cadena_desenho(json);`n        self.send(Data::Message(msg_out));`n    }`n`n    pub fn send_chat(&self, text: String) {"
+}
+Trocar "$Fonte\src\flutter_ffi.rs" @{
+  'pub fn session_set_common\(session_id: SessionID, key: String, value: String\) \{' = "pub fn session_set_common(session_id: SessionID, key: String, value: String) {`n    // CadenaTech: desenho do tecnico na tela do cliente (cadena_desenho.dart)`n    if key == `"cadena-desenho`" {`n        match sessions::get_session_by_session_id(&session_id) {`n            Some(s) => s.cadena_desenho(value),`n            None => log::warn!(`"CadenaTech: desenho sem a sessao {:?}`", session_id),`n        }`n        return;`n    }"
+}
+Trocar "$Fonte\src\server\connection.rs" @{
+  '                Some\(message::Union::PortForwardChannel\(ch\)\) => self\.handle_port_forward_channel\(ch\),' = "                // CadenaTech: desenho do tecnico na tela (cadena_desenho.rs)`n                #[allow(unused_variables)]`n                Some(message::Union::CadenaDesenho(json)) => {`n                    #[cfg(not(any(target_os = `"android`", target_os = `"ios`")))]`n                    crate::cadena_desenho::receber(self.inner.id, json);`n                }`n                Some(message::Union::PortForwardChannel(ch)) => self.handle_port_forward_channel(ch),"
+  '                whiteboard::unregister_whiteboard\(whiteboard::get_key_cursor\(self\.0\)\);' = "                whiteboard::unregister_whiteboard(whiteboard::get_key_cursor(self.0));`n                crate::cadena_desenho::encerrar(self.0); // CadenaTech"
+}
+Trocar "$Fonte\src\whiteboard\mod.rs" @{
+  '    Clear,\r?\n    Exit,' = "    Clear,`n    Exit,`n    // CadenaTech: forma do desenho do tecnico (JSON, cadena_desenho.rs)`n    Desenho(String),"
+}
+Trocar "$Fonte\src\whiteboard\windows.rs" @{
+  '    let mut ripples: Vec<Ripple> = Vec::new\(\);' = "    let mut ripples: Vec<Ripple> = Vec::new();`n    // CadenaTech: desenho do tecnico (cadena_desenho.rs); os pontos chegam na coordenada das telas`n    let mut cadena_quadro = crate::cadena_desenho::Quadro::novo(`n        super::server::get_displays_rect()`n            .map(|r| (r.0 as f32, r.1 as f32))`n            .unwrap_or((0.0, 0.0)),`n    );"
+  '                pixmap\.fill\(Color::TRANSPARENT\);' = "                pixmap.fill(Color::TRANSPARENT);`n                cadena_quadro.desenhar(&mut pixmap);"
+  '                CustomEvent::Exit => \{\r?\n                    \*control_flow = ControlFlow::Exit;\r?\n                \}\r?\n                _ => \{\}' = "                CustomEvent::Exit => {`n                    *control_flow = ControlFlow::Exit;`n                }`n                CustomEvent::Desenho(json) => cadena_quadro.receber(&k, &json),`n                CustomEvent::Clear => cadena_quadro.limpar(&k),`n                _ => {}"
+}
+Trocar "$Fonte\flutter\lib\desktop\pages\remote_page.dart" @{
+  "import '\.\./\.\./common/widgets/remote_input\.dart';" = "import '../../common/widgets/remote_input.dart';`nimport 'package:flutter_hbb/common/widgets/cadena_desenho.dart';"
+  '    return Stack\(\r?\n      children: paints,\r?\n    \);' = "    // CadenaTech: desenho na tela do cliente (cadena_desenho.dart)`n    paints.add(cadenaDesenhoCamada(_ffi));`n    return Stack(`n      children: paints,`n    );"
+}
+Trocar "$Fonte\flutter\lib\desktop\widgets\remote_toolbar.dart" @{
+  "import 'package:flutter_hbb/models/chat_model.dart';" = "import 'package:flutter_hbb/models/chat_model.dart';`nimport 'package:flutter_hbb/common/widgets/cadena_desenho.dart';"
+  '    toolbarItems\.add\(_ChatMenu\(id: widget\.id, ffi: widget\.ffi\)\);' = "    toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));`n    // CadenaTech: desenhar na tela do cliente (cadena_desenho.dart)`n    if (!isWeb && widget.ffi.connType == ConnType.defaultConn) {`n      toolbarItems.add(_IconMenuButton(`n        icon: SizedBox(`n            width: _ToolbarTheme.buttonSize,`n            height: _ToolbarTheme.buttonSize,`n            child: const Center(`n                child: Icon(Icons.draw_outlined, color: Colors.white, size: 18))),`n        tooltip: 'Desenhar na tela',`n        onPressed: () => cadenaDesenhoAlternar(widget.ffi),`n        color: _ToolbarTheme.blueColor,`n        hoverColor: _ToolbarTheme.hoverBlueColor,`n      ));`n    }"
 }
 "Marca aplicada"
