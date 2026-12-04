@@ -2,6 +2,91 @@
 
 ## Em desenvolvimento (Máquina B, a partir do `17e27b2`)
 
+### Instalação e atualização: arquivo em uso não é mais pulado (04/12/2026)
+
+- **Problema:** no Console da máquina do técnico, o desenho não chegava ao cliente. A tela do Console era a da 1.1.7, mas a `librustdesk.dll` em `C:\Program Files\ConsoleTecnicoVetorSistemas` era de **28/11/2026**. Desde esse dia, todas as instalações e atualizações trocaram a tela e deixaram a DLL antiga.
+- **Causa:**
+  - a cópia final da instalação e da atualização (`copy_raw_cmd`, usada por `install_me` e `update_me`) é um `XCOPY /C`, que pula sem aviso o arquivo que outro processo ainda tem aberto;
+  - na máquina havia dois processos do Console presos no fechamento: o `taskkill /F` respondia "não há ocorrência da tarefa em execução", mas eles continuavam segurando a DLL;
+  - não havia serviço do Console reabrindo esses processos.
+- **Resolvido na máquina, à mão:** a DLL travada foi renomeada (o Windows deixa renomear um arquivo carregado) e o instalador rodou em seguida.
+- **Correção no instalador (`2_marca.ps1`, troca do `copy_raw_cmd` em `src/platform/windows.rs`):** antes do `XCOPY`, cada `.dll`, `.exe` e `data\app.so` do destino que não abre para gravação é renomeado para `*.<número>.cadena-antigo`.
+  - O `XCOPY` grava o arquivo novo com o nome certo. O processo preso continua com o antigo até fechar.
+  - Os `*.cadena-antigo` são apagados na instalação seguinte. Os que ainda estiverem presos ficam para a próxima.
+  - Cada arquivo renomeado é registrado em `cadena-instalacao.log`, na pasta do programa.
+  - A instalação manual e a atualização automática do `.exe` passam por essa cópia. A correção vale a partir do primeiro instalador que já a tenha.
+  - O **MSI do Cliente** usa o Windows Installer e ficou como estava: com arquivo em uso, o MSI agenda a troca para a próxima reinicialização em vez de pular.
+- **Testado** com arquivos travados de propósito (escrita negada e renomeação permitida, como uma DLL carregada):
+  - sem a correção, o `XCOPY` pulava a DLL;
+  - com a correção, a DLL e o `app.so` foram renomeados, os novos foram gravados, o arquivo livre foi trocado normalmente e o `.cadena-antigo` de uma vez anterior foi apagado.
+
+### Cliente sem o botão do WhatsApp, como o Claudio deixou (04/12/2026)
+
+- O Claudio tirou o botão "Chamar Suporte no WhatsApp" em 23/11 esvaziando o campo `WhatsApp` da marca da Vetor, que fica fora do repositório. A marca da Máquina B (`privado\marcas\vetor\marca.psd1`, de 12/11) ainda tinha o número, e o botão voltou no Cliente compilado na B.
+- O campo foi esvaziado também na B. A versão anterior ficou em `marca.psd1.antes-sem-whatsapp-20261204`. O telefone do suporte continua no aviso da janela de aprovação.
+- Nenhuma mudança de código: o `cadena_cliente.dart` já esconde o botão quando o campo está vazio.
+- **Atenção:** a marca da B é de 12/11. Outras mudanças que o Claudio tenha feito na marca depois disso não estão na B.
+
+### Compilado em 04/12/2026 (1.1.7, número 22, não publicado)
+
+- **Console:** `suporte-v1.1.7-console-x64.exe` e o portátil, às 15:35, com o desenho, os registros do desenho e a correção da cópia. O Console foi compilado antes de o WhatsApp sair da marca, mas o botão só existe na tela do Cliente.
+- **Cliente:** `suporte-v1.1.7-client-x64.exe` e o portátil às 16:29, e o `suporte-v1.1.7-client-x64.msi` assinado às 16:30, já sem o WhatsApp.
+- Os arquivos ficam em `C:\rustdesk-server\cliente-vetor`. Os números são `numero.txt` = 22 e `versao-produto.txt` = 1.1.7. O próximo número da B é o 23.
+- **Conferido no GitHub:** depois do `17e27b2` (25/11), o Claudio não enviou outro commit de código. A última release em `claudiocalixto/suportevetor` é a 1.1.0, e a 1.1.5 foi entregue por fora do GitHub. Os números 21 e 22 da B não batem com nenhuma versão dele.
+
+### Desenhar na tela do cliente (1.1.7, número 22)
+
+- **Pedido:** opção igual à do AnyDesk para marcar e desenhar na tela do cliente.
+- **Console e Técnico (`cadena_desenho.dart`):** botão **Desenhar na tela** na barra do acesso. Ele abre uma barra de ferramentas à esquerda, que pode ser arrastada pela alça.
+  - Ferramentas: ponteiro, caneta, linha, retângulo, retângulo cheio, círculo, círculo cheio, seta e borracha (clique no desenho). Também há cor (8 opções), apagar tudo e fechar, que também apaga.
+  - Com uma ferramenta de desenho, o mouse não vai para o cliente. Com o ponteiro, o técnico volta a mexer no computador, e o desenho fica.
+  - O Console desenha a mesma coisa por cima da imagem, sem esperar o vídeo.
+  - Com cliente que não é Windows, aparece o aviso de que o desenho só funciona com clientes Windows.
+- **Protocolo:** mensagem nova `cadena_desenho` (campo 900 do `Message`, JSON com a forma). Ela vai pela sessão (`session_set_common` com `cadena-desenho`), sem mexer na ponte Flutter/Rust. Clientes antigos (até 1.1.6) ignoram a mensagem.
+- **Cliente (`cadena_desenho.rs`):** as formas aparecem na janela transparente que o RustDesk já usa para mostrar o cursor do técnico (`src/whiteboard`, processo `--whiteboard`).
+  - A janela fica por cima de tudo e não pega cliques: o cliente continua usando o computador.
+  - O cliente reenvia as formas nos primeiros segundos, porque o que chega antes de a janela abrir se perde.
+  - Ao fechar o acesso, o desenho some. Funciona só no Windows 10 ou mais novo.
+- **Espessura:** 4 px numa tela Full HD e proporcional em telas maiores. Formas cheias têm fundo meio transparente, para marcar sem esconder o que está embaixo.
+- **Não depende do cursor do técnico:** o desenho abre a própria janela transparente (`register_whiteboard` com a chave `<conexão>-cadena-desenho`). Ele aparece mesmo sem a opção de mostrar o cursor ligada.
+- **Registros para diagnóstico (04/12):** usam as 5 primeiras mensagens e depois uma a cada 100, para não encher o log.
+  - **Console:** `CadenaTech: desenho enviado para <ID> (… bytes, n …, conexao ok|AUSENTE)`, em `%APPDATA%\ConsoleTecnicoVetorSistemas\log`.
+  - **Cliente:** `CadenaTech: desenho recebido (acesso …)`, mais o motivo quando a forma é descartada (JSON inválido, ação desconhecida, Windows anterior ao 10, tamanho). Fica em `C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\SuporteVetorSistemas\log`.
+  - O `session_set_common` trata o `cadena-desenho` logo no começo e registra quando a sessão não é achada.
+  - No Dart, uma falha no envio mostra um aviso uma vez (`_mandar` com `catchError`).
+  - Para saber se uma DLL tem o desenho, procure o texto `desenho recebido`. A chave `cadena-desenho` não aparece como texto na DLL.
+- **Testado em 04/12/2026** num acesso real, depois de corrigir a instalação do Console (seção acima): o desenho apareceu na tela do cliente.
+
+### Chat dos atendimentos gravado no banco, pela API
+
+- **Pedido:** salvar no banco de dados, pela API, as conversas do chat de cada sessão.
+- **Quem envia:** o Técnico e o Console (`cadena_chat.dart`). Cada mensagem do atendimento, do técnico e do cliente, vai para `POST /api/cadena/chat` com o token da conta logada.
+  - O que não foi enviado (sem internet, API fora do ar, sem login) fica numa fila em disco, `cadena_chat\_envio\<sessão>.json`. A fila é reenviada a cada minuto e quando o programa abre de novo.
+  - Cada mensagem leva um `uid`, e a API ignora a repetida. Por isso o reenvio não duplica.
+  - O envio usa o `http_service` do RustDesk, que respeita o proxy.
+- **API:**
+  - tabela nova **`cadena_chat`**: técnico (conta e nome), PC do técnico, ID e nome do computador do cliente, sessão, quem escreveu, texto e hora. Ela é criada pelo `sync` do `atualizar_api.ps1`;
+  - limpeza automática no mesmo prazo dos acessos (`diasRegistros`).
+- **Painel, B.I. > Detalhado:** coluna **Chat** com "Ver (N)", que abre a conversa do acesso: técnico à direita, cliente à esquerda, com nome, hora e separador de dia.
+  - **Ligação ao acesso:** a conversa é ligada pelo computador do cliente e pelo horário do acesso, com 2 minutos de folga. Quando a conta do técnico é conhecida, aparecem só as mensagens dela (`GET /admin/bi/chat`).
+  - **Acessos sobrepostos:** dois acessos do mesmo técnico ao mesmo computador, no mesmo horário (controle e arquivos, por exemplo), mostram a mesma conversa.
+- **Testado** na API de teste (cópia do banco):
+  - gravou 3 mensagens, e o reenvio delas foi ignorado;
+  - sem token, a API devolveu 401;
+  - a conversa apareceu no B.I.
+
+### Cliente: chat novo na janela de aprovação (1.1.6, número 21)
+
+- **Pedido:** levar ao Cliente o chat novo do Técnico e do Console.
+- **`cadena_chat.dart`:** `CadenaChatCliente` usa a mesma tela do Técnico na lateral da janela de aprovação (`--cm`), no lugar do `ChatPage` do RustDesk (ligado pelo `2_marca.ps1` no `server_page.dart`).
+  - Cabeçalho com o nome do técnico e "Suporte técnico · ID …".
+  - As mensagens do técnico ficam à esquerda, com o nome dele; as do cliente ficam à direita, como "Você". Todas têm a hora.
+  - Separadores de dia e de atendimento ("Atendimentos anteriores" e "Este atendimento"). O atendimento é a conexão mais a hora em que o programa abriu, porque o número da conexão recomeça a cada vez.
+  - Histórico em disco por técnico (`cadena_chat\<id do técnico>.json`, 30 dias, até 400 mensagens). Enter envia e Shift+Enter quebra a linha.
+- **Ficam só no Técnico e no Console:** o modo flutuante, o encaixado na lateral e a janela separada. A transferência de arquivos segue com o registro do RustDesk.
+- **`ChatModel.insertMessage`:** passa a chave da conversa (`cadenaChatRegistrar(this, message, key)`).
+- **Compilado em 03/12/2026:** `suporte-v1.1.6-client-x64.msi`, mais o `.exe` e o portátil.
+
 ### Console Técnico para o Mac
 
 - **`macos.yml`:** nova entrada **`perfil`** (`cliente` ou `console`). Com `console`, o app sai com o nome interno do Console (`NomeConsole` ou `Console<NomeTecnico>`), `CADENA_PERFIL=console` na compilação do Rust e `APP_TYPE=tech` no Flutter.
