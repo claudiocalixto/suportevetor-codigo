@@ -51,13 +51,13 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TAG_RUSTDESK: '1.5.3'
+  TAG_RUSTDESK: '1.5.5'
   CADENA_VERSAO: ${{ inputs.versao || '1.0.0' }}
   CADENA_NUMERO: ${{ inputs.numero || '14' }}
   # cliente: SuporteX (so recebe acesso). console: ConsoleTecnicoX, o Tecnico com os acessos em abas
   # (CADENA_PERFIL=console no cargo, lido por option_env! no codigo da marca, e APP_TYPE=tech no Flutter)
   CADENA_PERFIL_MAC: ${{ inputs.perfil || 'cliente' }}
-  # Mesmas versoes do CI oficial do RustDesk 1.5.3 (flutter-build.yml e bridge.yml)
+  # Mesmas versoes do CI oficial do RustDesk 1.5.5 (flutter-build.yml e bridge.yml)
   MAC_RUST_VERSION: '1.81'
   BRIDGE_RUST_VERSION: '1.75'
   CARGO_EXPAND_VERSION: '1.0.95'
@@ -171,7 +171,7 @@ jobs:
       matrix:
         job:
           - { flutter: '3.22.3', nome: ponte-flutter-3.24 }
-          - { flutter: '3.44.8', nome: ponte-flutter-3.44 }
+          - { flutter: '3.44.9', nome: ponte-flutter-3.44 }
     steps:
       - uses: actions/checkout@v5
         with:

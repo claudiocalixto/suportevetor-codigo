@@ -58,7 +58,7 @@ function Para-Tis([string]$s) {
 & git -C "$Fonte\libs\hbb_common" checkout --quiet .
 & git -C $Fonte checkout --quiet -- . ':!libs/hbb_common'
 # Modulo de FTP de execucoes anteriores (arquivo novo: o checkout nao o apaga; vetor_ftp.rs e o nome antigo)
-foreach ($novo in 'src\cadena_ftp.rs', 'src\vetor_ftp.rs', 'src\cadena_desenho.rs') {
+foreach ($novo in 'src\cadena_ftp.rs', 'src\vetor_ftp.rs', 'src\cadena_desenho.rs', 'src\cadena_atendimento.rs', 'src\cadena_aceite.rs') {
   if (Test-Path "$Fonte\$novo") {
     & git -C $Fonte rm --cached --quiet --ignore-unmatch ($novo.Replace('\', '/'))
     Remove-Item -Force "$Fonte\$novo"
@@ -1109,10 +1109,48 @@ $Whats = ("$($Marca.WhatsApp)" -replace '\D', '')
 $TelaCliente = [IO.File]::ReadAllText("$PSScriptRoot\modelos\cadena_cliente.dart", [Text.Encoding]::UTF8).Replace('__SLOGAN__', (Para-Dart "$($Marca.Slogan)")).Replace('__WHATSAPP__', $Whats).Replace('__EMPRESA__', (Para-Dart $Empresa))
 [IO.File]::WriteAllText("$Fonte\flutter\lib\desktop\pages\cadena_cliente.dart", $TelaCliente, (New-Object Text.UTF8Encoding $false))
 & git -C $Fonte add -N flutter/lib/desktop/pages/cadena_cliente.dart
+# Atendimento pelo navegador: a pagina do cliente abre o programa com <app>://atendimento/<codigo> e o programa manda o
+# proprio ID ao tecnico pela API. No Windows e no Linux o envio sai do Rust (cadena_atendimento.rs), num processo
+# proprio disparado assim que o link chega: a janela pode nem receber o link (aberta como administrador pelo
+# instalador, o Windows descarta a entrega; visto em 2026-12-08). No Mac o link chega so a janela, que manda o ID
+# (cadena_atendimento_link.dart). Devolver [] so traz a janela para a frente, como o link sem comando. Os programas
+# antigos ja caem nesse caso (caminho com o codigo nao vira "--connect")
+Copy-Item -Force "$PSScriptRoot\modelos\cadena_atendimento_link.dart" "$Fonte\flutter\lib\common\cadena_atendimento_link.dart"
+& git -C $Fonte add -N flutter/lib/common/cadena_atendimento_link.dart
+Trocar "$Fonte\flutter\lib\common.dart" @{
+  "import 'common/widgets/overlay.dart';" = "import 'common/widgets/overlay.dart';`nimport 'common/cadena_atendimento_link.dart';"
+  '  \} else if \(uri\.authority == "config"\) \{' = "  } else if (cadenaCodigoAtendimento(uri) != null) {`n    // CadenaTech: link do atendimento pelo navegador. Windows/Linux: o Rust ja mandou o ID (cadena_atendimento.rs)`n    if (isMacOS) cadenaMandarIdAoAtendimento(cadenaCodigoAtendimento(uri)!);`n    return [];`n  } else if (uri.authority == `"config`") {"
+}
+$AtendRs = [IO.File]::ReadAllText("$PSScriptRoot\modelos\cadena_atendimento.rs", [Text.Encoding]::UTF8)
+[IO.File]::WriteAllText("$Fonte\src\cadena_atendimento.rs", ($AtendRs -replace "`r`n", "`n"), (New-Object Text.UTF8Encoding $false))
+& git -C $Fonte add -N src/cadena_atendimento.rs
+Trocar "$Fonte\src\lib.rs" @{
+  '(?m)^mod cadena_ftp;' = "mod cadena_ftp;`n#[cfg(not(any(target_os = `"android`", target_os = `"ios`")))]`nmod cadena_atendimento;"
+}
+$AtendLink = @'
+hbb_common::init_log(false, &log_name);
+    // CadenaTech: link do atendimento pelo navegador: dispara o envio do ID (cadena_atendimento.rs)
+    #[cfg(any(windows, target_os = "linux"))]
+    crate::cadena_atendimento::ao_abrir(&args);
+'@
+$AtendCmd = @'
+} else if args[0] == "--cadena-atendimento" {
+            // CadenaTech: manda o ID ao tecnico do atendimento, sem janela (cadena_atendimento.rs)
+            if let Some(codigo) = args.get(1) {
+                crate::cadena_atendimento::mandar_id(codigo);
+            }
+            return None;
+        } else if args[0] == "--get-id" {
+'@
+Trocar "$Fonte\src\core_main.rs" @{
+  'hbb_common::init_log\(false, &log_name\);' = ($AtendLink -replace "`r`n", "`n").TrimEnd("`n")
+  '\} else if args\[0\] == "--get-id" \{' = ($AtendCmd -replace "`r`n", "`n").TrimEnd("`n")
+}
 # Cliente instalado: o RustDesk mostra um "Quit" nos cartoes de ajuda quando nao ha outro cartao, e a tela nova ja
 # tem o Sair (kCadenaSairNaTela, cadena_cliente.dart)
 Trocar "$Fonte\flutter\lib\desktop\pages\desktop_home_page.dart" @{
-  '    if \(bind\.isIncomingOnly\(\)\) \{\r?\n      return Align\(\r?\n        alignment: Alignment\.centerRight,\r?\n        child: OutlinedButton\(' = "    // CadenaTech: sem o Quit do RustDesk no Cliente; a tela dele ja tem o Sair (cadena_cliente.dart)`n    if (bind.isIncomingOnly() && !kCadenaSairNaTela) {`n      return Align(`n        alignment: Alignment.centerRight,`n        child: OutlinedButton("
+  # A 1.5.4 pos a linha do texto proprio do botao (quitButtonText) entre o if e o return
+  '    if \(bind\.isIncomingOnly\(\)\) \{(?=\r?\n(      final quitButtonText =\r?\n[^\n]*\n)?      return Align\(\r?\n        alignment: Alignment\.centerRight,\r?\n        child: OutlinedButton\()' = "    // CadenaTech: sem o Quit do RustDesk no Cliente; a tela dele ja tem o Sair (cadena_cliente.dart)`n    if (bind.isIncomingOnly() && !kCadenaSairNaTela) {"
 }
 # Tela de instalacao sem escolhas para o usuario final (Vetor, 2026-11-23): caminho padrao (Program Files\<nome>),
 # atalhos no Menu Iniciar e na Area de Trabalho sempre ligados, sem a impressora remota (ela apareceria na lista de
@@ -1223,12 +1261,12 @@ fn cadena_estender_liberacao() {
         hbb_common::config::Config::set_option(CADENA_LIBERADO_ATE.to_owned(), novo.to_string());
     }
 }
-
-impl Drop for Connection {
 '@
-$Liberacao = ($Liberacao -replace "`r`n", "`n").TrimEnd("`n")
+# Entra logo antes do "impl Drop for Connection", sem mexer nele: a 1.5.5 deu um tempo de vida a Connection
+# ("impl Drop for Connection<'_> {")
+$Liberacao = ($Liberacao -replace "`r`n", "`n").TrimEnd("`n") + "`n`n"
 Trocar "$Fonte\src\server\connection.rs" @{
-  '(?m)^impl Drop for Connection \{' = $Liberacao
+  "(?m)^(?=impl Drop for Connection(<'_>)? \{)" = $Liberacao
   '            self\.reset_session_scope_for_login\(\);\r?\n            if !self\.check_id_whitelist\(\)\.await \{\r?\n                return false;\r?\n            \}' = "            self.reset_session_scope_for_login();`n            if !self.check_id_whitelist().await {`n                return false;`n            }`n            // CadenaTech: so com a liberacao do cliente aberta (cadena_liberado)`n            if !cadena_liberado() {`n                log::info!(`"CadenaTech: acesso de {} recusado, liberacao fechada`", lr.my_id);`n                self.send_login_error(CADENA_MSG_FECHADO).await;`n                sleep(1.).await;`n                return false;`n            }"
   '    async fn on_close\(&mut self, reason: &str, lock: bool\) \{\r?\n        if self\.closed \{\r?\n            return;\r?\n        \}\r?\n        self\.closed = true;' = "    async fn on_close(&mut self, reason: &str, lock: bool) {`n        if self.closed {`n            return;`n        }`n        self.closed = true;`n        // CadenaTech: fim de um atendimento autorizado: liberacao por mais CADENA_PRAZO_S`n        if self.authorized {`n            cadena_estender_liberacao();`n        }"
 }
@@ -1573,6 +1611,176 @@ Trocar "$Fonte\flutter\lib\desktop\pages\remote_page.dart" @{
 }
 Trocar "$Fonte\flutter\lib\desktop\widgets\remote_toolbar.dart" @{
   "import 'package:flutter_hbb/models/chat_model.dart';" = "import 'package:flutter_hbb/models/chat_model.dart';`nimport 'package:flutter_hbb/common/widgets/cadena_desenho.dart';"
-  '    toolbarItems\.add\(_ChatMenu\(id: widget\.id, ffi: widget\.ffi\)\);' = "    toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));`n    // CadenaTech: desenhar na tela do cliente (cadena_desenho.dart)`n    if (!isWeb && widget.ffi.connType == ConnType.defaultConn) {`n      toolbarItems.add(_IconMenuButton(`n        icon: SizedBox(`n            width: _ToolbarTheme.buttonSize,`n            height: _ToolbarTheme.buttonSize,`n            child: const Center(`n                child: Icon(Icons.draw_outlined, color: Colors.white, size: 18))),`n        tooltip: 'Desenhar na tela',`n        onPressed: () => cadenaDesenhoAlternar(widget.ffi),`n        color: _ToolbarTheme.blueColor,`n        hoverColor: _ToolbarTheme.hoverBlueColor,`n      ));`n    }"
+  '    toolbarItems\.add\(_ChatMenu\(id: widget\.id, ffi: widget\.ffi\)\);' = "    toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));`n    // CadenaTech: desenhar na tela do cliente (cadena_desenho.dart)`n    if (widget.ffi.connType == ConnType.defaultConn) {`n      toolbarItems.add(_IconMenuButton(`n        icon: SizedBox(`n            width: _ToolbarTheme.buttonSize,`n            height: _ToolbarTheme.buttonSize,`n            child: const Center(`n                child: Icon(Icons.draw_outlined, color: Colors.white, size: 18))),`n        tooltip: 'Desenhar na tela',`n        onPressed: () => cadenaDesenhoAlternar(widget.ffi),`n        color: _ToolbarTheme.blueColor,`n        hoverColor: _ToolbarTheme.hoverBlueColor,`n      ));`n    }"
 }
+# Aceite unico (2026-12-15, docs/superpowers/specs/2026-12-15-aceite-unico-design.md). O primeiro "Aceitar" do cliente
+# vale para a transferencia de arquivos e para a reconexao (queda ou reinicio) do mesmo tecnico, por 10 min depois do
+# ultimo acesso dele. No aceite o Cliente gera uma chave (cadena_aceite.rs, opcao cadena-aceites), presa ao ID do
+# tecnico, e manda h1 = sha256(chave + sal) na mensagem nova cadena_aceite (campo 901). O tecnico (Console e console
+# web) usa o h1 como a senha da sessao, so em memoria; o Cliente confere com validate_password_plain(chave) antes da
+# liberacao e do clique. Chave errada, vencida ou de outro tecnico segue o fluxo de sempre (liberacao e "Aceitar")
+$AceiteRs = [IO.File]::ReadAllText("$PSScriptRoot\modelos\cadena_aceite.rs", [Text.Encoding]::UTF8)
+[IO.File]::WriteAllText("$Fonte\src\cadena_aceite.rs", ($AceiteRs -replace "`r`n", "`n"), (New-Object Text.UTF8Encoding $false))
+& git -C $Fonte add -N src/cadena_aceite.rs
+Trocar "$Fonte\libs\base\protos\message.proto" @{
+  '    string cadena_desenho = 900;' = "    string cadena_desenho = 900;`n    // CadenaTech: aceite unico, do Cliente ao tecnico (JSON com o h1, cadena_aceite.rs)`n    string cadena_aceite = 901;"
+}
+Trocar "$Fonte\src\lib.rs" @{
+  '(?m)^mod cadena_desenho;' = "mod cadena_desenho;`n// CadenaTech: aceite unico (lista dos aceites no Cliente)`nmod cadena_aceite;"
+}
+$AceiteServidor = @'
+// CadenaTech: aceite unico (cadena_aceite.rs). O primeiro "Aceitar" do cliente vale para a transferencia de arquivos
+// e para a reconexao (queda ou reinicio) do mesmo tecnico, por CADENA_ACEITE_PRAZO_S depois do ultimo acesso dele.
+// So no Cliente (incoming-only), como a liberacao
+fn cadena_hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{:02x}", x)).collect()
+}
+
+fn cadena_aceite_lista() -> Vec<crate::cadena_aceite::Aceite> {
+    crate::cadena_aceite::ler(
+        &Config::get_option(crate::cadena_aceite::CADENA_ACEITE_OPCAO),
+        cadena_agora(),
+    )
+}
+
+fn cadena_aceite_salvar(lista: &[crate::cadena_aceite::Aceite]) {
+    Config::set_option(
+        crate::cadena_aceite::CADENA_ACEITE_OPCAO.to_owned(),
+        crate::cadena_aceite::gravar(lista),
+    );
+}
+
+fn cadena_aceite_emitir(id: &str) -> Option<String> {
+    if !hbb_common::config::is_incoming_only() {
+        return None;
+    }
+    let mut lista = cadena_aceite_lista();
+    let chave = crate::cadena_aceite::emitir(&mut lista, id, cadena_agora(), || {
+        use hbb_common::rand::{rngs::OsRng, RngCore as _};
+        let mut b = [0u8; 32];
+        OsRng.fill_bytes(&mut b);
+        cadena_hex(&b)
+    });
+    if chave.is_empty() {
+        return None;
+    }
+    cadena_aceite_salvar(&lista);
+    Some(chave)
+}
+
+fn cadena_aceite_chave(id: &str) -> Option<String> {
+    if !hbb_common::config::is_incoming_only() {
+        return None;
+    }
+    crate::cadena_aceite::chave_de(&cadena_aceite_lista(), id, cadena_agora())
+}
+
+fn cadena_aceite_renovar(id: &str) {
+    if !hbb_common::config::is_incoming_only() {
+        return;
+    }
+    let mut lista = cadena_aceite_lista();
+    if crate::cadena_aceite::renovar(&mut lista, id, cadena_agora()) {
+        cadena_aceite_salvar(&lista);
+    }
+}
+
+fn cadena_aceite_revogar(id: &str) {
+    if !hbb_common::config::is_incoming_only() {
+        return;
+    }
+    let mut lista = cadena_aceite_lista();
+    let antes = lista.len();
+    crate::cadena_aceite::revogar(&mut lista, id);
+    if lista.len() != antes {
+        cadena_aceite_salvar(&lista);
+        log::info!("CadenaTech: aceite revogado para {}", id);
+    }
+}
+
+impl Connection<'_> {
+    // Remoto ou arquivos: os unicos modos que o aceite unico cobre
+    fn cadena_aceite_modo(lr: &LoginRequest) -> bool {
+        matches!(
+            lr.union,
+            None | Some(login_request::Union::FileTransfer(_))
+        )
+    }
+
+    // Chave valida do mesmo tecnico (lr.my_id), conferida como uma senha (h1 + desafio desta conexao)
+    fn cadena_aceite_vale(&self, lr: &LoginRequest) -> bool {
+        Self::cadena_aceite_modo(lr)
+            && !lr.password.is_empty()
+            && cadena_aceite_chave(&lr.my_id).map_or(false, |c| self.validate_password_plain(&c))
+    }
+
+    // Depois de um acesso remoto autorizado: manda ao tecnico o h1 da chave dele
+    fn cadena_aceite_enviar(&mut self) {
+        if !self.authorized || self.lr.union.is_some() {
+            return;
+        }
+        let Some(chave) = cadena_aceite_emitir(&self.lr.my_id) else {
+            return;
+        };
+        let mut hasher = Sha256::new();
+        hasher.update(chave.as_bytes());
+        hasher.update(self.hash.salt.as_bytes());
+        let h1 = hasher.finalize();
+        let mut msg = Message::new();
+        msg.set_cadena_aceite(crate::cadena_aceite::aviso_json(&cadena_hex(&h1[..])));
+        self.inner.send(msg.into());
+        log::info!("CadenaTech: aceite emitido para {}", self.lr.my_id);
+    }
+
+    // A cada minuto de acesso autorizado, o prazo volta a 10 min (vale depois de um reinicio abrupto)
+    fn cadena_aceite_tique(&self) {
+        if self.authorized && Self::cadena_aceite_modo(&self.lr) && cadena_agora() % 60 == 0 {
+            cadena_aceite_renovar(&self.lr.my_id);
+        }
+    }
+}
+'@
+$AceiteServidor = ($AceiteServidor -replace "`r`n", "`n").TrimEnd("`n") + "`n`n"
+Trocar "$Fonte\src\server\connection.rs" @{
+  "(?m)^(?=impl Drop for Connection(<'_>)? \{)" = $AceiteServidor
+  '    SwitchSides = 4,\r?\n\}' = "    SwitchSides = 4,`n    // CadenaTech: entrada pelo aceite unico (cadena_aceite.rs)`n    CadenaAceite = 100,`n}"
+  '            // CadenaTech: so com a liberacao do cliente aberta \(cadena_liberado\)\r?\n            if !cadena_liberado\(\) \{' = "            // CadenaTech: aceite unico: chave valida do mesmo tecnico dispensa a liberacao e o clique`n            let cadena_aceito = self.cadena_aceite_vale(&lr);`n            // CadenaTech: so com a liberacao do cliente aberta (cadena_liberado)`n            if !cadena_aceito && !cadena_liberado() {"
+  '            if \(password::approve_mode\(\) == ApproveMode::Click && !allow_logon_screen_password\)' = "            if cadena_aceito {`n                // CadenaTech: aceite unico (cadena_aceite.rs), sem o clique`n                log::info!(`"CadenaTech: aceite reaproveitado por {}`", lr.my_id);`n                self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::CadenaAceite);`n                if !self.send_logon_response_and_keep_alive().await {`n                    return false;`n                }`n                self.cadena_aceite_enviar();`n                self.try_start_cm(lr.my_id.clone(), lr.my_name.clone(), self.authorized);`n            } else if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)"
+  '                            conn\.require_2fa\.take\(\);\r?\n                            if !conn\.send_logon_response_and_keep_alive\(\)\.await \{\r?\n                                break;\r?\n                            \}' = "                            conn.require_2fa.take();`n                            if !conn.send_logon_response_and_keep_alive().await {`n                                break;`n                            }`n                            conn.cadena_aceite_enviar(); // CadenaTech: aceite unico"
+  '                _ = second_timer\.tick\(\) => \{' = "                _ = second_timer.tick() => {`n                    conn.cadena_aceite_tique(); // CadenaTech: aceite unico"
+  '                        ipc::Data::Close => \{\r?\n(?=                            conn\.chat_unanswered = false; // seen)' = "                        ipc::Data::Close => {`n                            // CadenaTech: o cliente desconectou: o aceite deste tecnico deixa de valer`n                            cadena_aceite_revogar(&conn.lr.my_id);`n"
+  '            cadena_estender_liberacao\(\);' = "            cadena_estender_liberacao();`n            cadena_aceite_renovar(&self.lr.my_id); // CadenaTech: aceite unico conta do fim"
+}
+# Console (tecnico): o h1 do aceite vira a senha da sessao, so em memoria. Vai no conn_token para a transferencia de
+# arquivos e fica no lc para a reconexao; nunca e gravado no peer config nem sincronizado com o catalogo
+Trocar "$Fonte\src\client.rs" @{
+  '    password_source: PasswordSource,\r?\n    session_id: u64,\r?\n\}' = "    password_source: PasswordSource,`n    session_id: u64,`n    // CadenaTech: senha vinda do aceite unico (cadena_aceite.rs)`n    #[serde(default)]`n    cadena_aceite: bool,`n}"
+  '            password_source: self\.password_source\.clone\(\),\r?\n            session_id: self\.session_id,' = "            password_source: self.password_source.clone(),`n            session_id: self.session_id,`n            cadena_aceite: self.cadena_aceite,"
+  '            self\.password_source = token\.password_source;' = "            self.password_source = token.password_source;`n            self.cadena_aceite = token.cadena_aceite;"
+  '    pub record_permission: bool,\r?\n\}' = "    pub record_permission: bool,`n    // CadenaTech: a senha da sessao veio do aceite unico (cadena_aceite.rs): nunca gravar`n    pub cadena_aceite: bool,`n}"
+  '    pub fn get_conn_token\(&self\) -> Option<String> \{' = "    // CadenaTech: aceite unico (cadena_aceite.rs): o h1 vindo do Cliente vira a senha da sessao, so em memoria`n    pub fn cadena_receber_aceite(&mut self, h1: Vec<u8>) {`n        self.password = h1;`n        self.password_source = PasswordSource::Undefined;`n        self.cadena_aceite = true;`n    }`n`n    pub fn get_conn_token(&self) -> Option<String> {"
+  '        if remember && !self\.skips_saved_password\(\) \{' = "        if self.cadena_aceite {`n            // CadenaTech: senha do aceite unico: o peer config fica como estava`n        } else if remember && !self.skips_saved_password() {"
+  '            if !self\.skips_saved_password\(\)\r?\n                && !config\.password\.is_empty\(\)' = "            if !self.cadena_aceite`n                && !self.skips_saved_password()`n                && !config.password.is_empty()"
+}
+$AceiteConsole = @'
+                // CadenaTech: aceite unico (cadena_aceite.rs): o h1 vindo do Cliente vira a senha da sessao
+                Some(message::Union::CadenaAceite(json)) => {
+                    let h1 = serde_json::from_str::<serde_json::Value>(&json)
+                        .ok()
+                        .and_then(|v| v["h1"].as_str().map(|s| s.to_owned()))
+                        .unwrap_or_default();
+                    let bytes: Vec<u8> = (0..h1.len() / 2)
+                        .filter_map(|i| u8::from_str_radix(h1.get(i * 2..i * 2 + 2)?, 16).ok())
+                        .collect();
+                    if bytes.len() == 32 {
+                        self.handler.lc.write().unwrap().cadena_receber_aceite(bytes);
+                        log::info!("CadenaTech: aceite recebido");
+                    }
+                }
+                Some(message::Union::Misc(misc)) => match misc.union {
+'@
+Trocar "$Fonte\src\client\io_loop.rs" @{
+  '(?m)^                Some\(message::Union::Misc\(misc\)\) => match misc\.union \{' = ($AceiteConsole -replace "`r`n", "`n").TrimEnd("`n")
+}
+
 "Marca aplicada"

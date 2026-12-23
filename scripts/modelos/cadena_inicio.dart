@@ -27,6 +27,12 @@ import '../../models/platform_model.dart';
 /// troca cartoes/lista; a area central mostra a orientacao (CadenaSoId). false volta ao visual com a lista.
 const cadenaSoPorId = true;
 
+/// Console web: item "Atendimento" na lateral, o atendimento pelo navegador dentro do console
+/// (web/cadena_atendimento_web.dart liga o callback). No Console de desktop fica nulo e o item nao aparece
+VoidCallback? cadenaAbrirAtendimento;
+final cadenaAtendimentoAtivo = false.obs;
+final cadenaAtendimentoNaoLidas = 0.obs;
+
 Color _suave(BuildContext context) =>
     Theme.of(context).textTheme.bodySmall?.color?.withOpacity(0.75) ??
     Colors.grey;
@@ -142,7 +148,8 @@ class _CadenaLateralState extends State<CadenaLateral> {
 
   /// Janela estreita: so os icones, com dica ao passar o mouse, e o avatar com a bolinha de status
   Widget _compacta(BuildContext context) {
-    Widget botao(IconData icone, String dica, bool ativo, VoidCallback onTap) =>
+    Widget botao(IconData icone, String dica, bool ativo, VoidCallback onTap,
+            {int contagem = 0}) =>
         Tooltip(
           message: dica,
           preferBelow: false,
@@ -159,8 +166,12 @@ class _CadenaLateralState extends State<CadenaLateral> {
                     : Colors.transparent,
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: Icon(icone,
-                  size: 21, color: ativo ? MyTheme.accent : _suave(context)),
+              child: Badge(
+                isLabelVisible: contagem > 0,
+                label: Text('$contagem'),
+                child: Icon(icone,
+                    size: 21, color: ativo ? MyTheme.accent : _suave(context)),
+              ),
             ),
           ),
         );
@@ -195,6 +206,13 @@ class _CadenaLateralState extends State<CadenaLateral> {
                     () => _abrir(s.$1)),
             botao(Icons.settings_outlined, 'Configurações', false,
                 _configuracoes),
+            if (cadenaAbrirAtendimento != null)
+              botao(
+                  Icons.support_agent,
+                  'Atendimento pelo navegador',
+                  cadenaAtendimentoAtivo.value,
+                  cadenaAbrirAtendimento!,
+                  contagem: cadenaAtendimentoNaoLidas.value),
           ]);
         }),
         const Spacer(),
@@ -312,6 +330,15 @@ class _CadenaLateralState extends State<CadenaLateral> {
                     texto: 'Configurações',
                     ativo: false,
                     onTap: _configuracoes),
+                if (cadenaAbrirAtendimento != null)
+                  _item(context,
+                      icone: Icons.support_agent,
+                      texto: 'Atendimento',
+                      ativo: cadenaAtendimentoAtivo.value,
+                      contagem: cadenaAtendimentoNaoLidas.value > 0
+                          ? '${cadenaAtendimentoNaoLidas.value}'
+                          : null,
+                      onTap: cadenaAbrirAtendimento!),
               ],
             );
           }),

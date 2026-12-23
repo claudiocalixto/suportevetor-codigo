@@ -77,7 +77,8 @@ const List<(String, String)> kCadenaChatModos = [
 
 String _modoConfig() {
   final v = bind.mainGetLocalOption(key: _kOpModo);
-  return v == kCadenaChatJanela || v == kCadenaChatPainel
+  // no console web nao ha janela separada
+  return (v == kCadenaChatJanela && !isWeb) || v == kCadenaChatPainel
       ? v
       : kCadenaChatFlutuante;
 }
@@ -97,9 +98,45 @@ const String _kEncerrado = 'cadena_chat_encerrado'; // dona -> chat: acesso ence
 const String _kEnviar = 'cadena_chat_enviar'; // chat -> dona: enviar texto ao cliente
 const String _kFechou = 'cadena_chat_fechou'; // chat -> dona: janela fechada (acoplar = voltar ao painel)
 
-/// Verdadeiro no Tecnico e no Console (so acessam), no desktop, fora da janela de aprovacao
+/// Verdadeiro no Tecnico e no Console (so acessam), no desktop, fora da janela de aprovacao, e no console web
 bool cadenaChatAtivo(ChatModel m) =>
-    isDesktop && !m.isConnManager && bind.isOutgoingOnly();
+    (isWeb || (isDesktop && bind.isOutgoingOnly())) && !m.isConnManager;
+
+// ---------------------------------------------------------------- arquivos (desktop) ou armazenamento do navegador
+//
+// No desktop o historico e a fila de envio ficam em <suporte>/cadena_chat. No console web nao ha disco: ficam nas
+// opcoes locais do cliente web (localStorage do navegador), com a chave cadena-chat:<nome>
+
+Future<String?> _lerGuardado(String nome) async {
+  if (isWeb) {
+    final v = bind.mainGetLocalOption(key: 'cadena-chat:$nome');
+    return v.isEmpty ? null : v;
+  }
+  final base = await getApplicationSupportDirectory();
+  final f = File('${base.path}${Platform.pathSeparator}cadena_chat'
+      '${Platform.pathSeparator}${nome.replaceAll('/', Platform.pathSeparator)}');
+  return await f.exists() ? await f.readAsString() : null;
+}
+
+/// conteudo nulo apaga
+Future<void> _gravarGuardado(String nome, String? conteudo) async {
+  if (isWeb) {
+    await bind.mainSetLocalOption(
+        key: 'cadena-chat:$nome', value: conteudo ?? '');
+    return;
+  }
+  final base = await getApplicationSupportDirectory();
+  final f = File('${base.path}${Platform.pathSeparator}cadena_chat'
+      '${Platform.pathSeparator}${nome.replaceAll('/', Platform.pathSeparator)}');
+  if (conteudo == null) {
+    if (await f.exists()) await f.delete();
+    return;
+  }
+  await f.parent.create(recursive: true);
+  final tmp = File('${f.path}.tmp');
+  await tmp.writeAsString(conteudo, flush: true);
+  await tmp.rename(f.path);
+}
 
 /// Verdadeiro no Cliente (so recebe acesso), na janela de aprovacao do desktop
 bool cadenaChatClienteAtivo(ChatModel m) =>
@@ -393,21 +430,17 @@ class CadenaConversa {
 
   CadenaConversa(this.peerId);
 
-  static Future<File> _arquivo(String id) async {
-    final base = await getApplicationSupportDirectory();
-    final nome = id.replaceAll(RegExp(r'[^0-9A-Za-z_-]'), '_');
-    return File('${base.path}${Platform.pathSeparator}cadena_chat'
-        '${Platform.pathSeparator}$nome.json');
-  }
+  static String _nome(String id) =>
+      '${id.replaceAll(RegExp(r'[^0-9A-Za-z_-]'), '_')}.json';
 
   /// Le o arquivo e junta com o que ja chegou nesta janela (sem repetir)
   Future<void> carregar({bool forcar = false}) {
     if (_carga != null && !forcar) return _carga!;
     return _carga = () async {
       try {
-        final f = await _arquivo(peerId);
-        if (!await f.exists()) return;
-        final lista = jsonDecode(await f.readAsString());
+        final txt = await _lerGuardado(_nome(peerId));
+        if (txt == null) return;
+        final lista = jsonDecode(txt);
         if (lista is! List) return;
         final lidas = lista
             .map(CadenaMensagem.fromJson)
@@ -446,12 +479,8 @@ class CadenaConversa {
       if (lista.length > _kMaxMensagens) {
         lista = lista.sublist(lista.length - _kMaxMensagens);
       }
-      final f = await _arquivo(peerId);
-      await f.parent.create(recursive: true);
-      final tmp = File('${f.path}.tmp');
-      await tmp.writeAsString(jsonEncode(lista.map((m) => m.toJson()).toList()),
-          flush: true);
-      await tmp.rename(f.path);
+      await _gravarGuardado(
+          _nome(peerId), jsonEncode(lista.map((m) => m.toJson()).toList()));
     } catch (e) {
       debugPrint('CadenaTech: gravar o chat de $peerId: $e');
     }
@@ -560,6 +589,19 @@ Future<void> _lerFila() async {
   if (_filaLida) return;
   _filaLida = true;
   try {
+    // console web: a fila inteira numa opcao local
+    if (isWeb) {
+      final txt = await _lerGuardado('_envio.json');
+      final lista = txt == null ? null : jsonDecode(txt);
+      if (lista is List) {
+        for (final j in lista) {
+          if (j is Map && j['uid'] is String) {
+            _fila.putIfAbsent(j['uid'], () => Map<String, dynamic>.from(j));
+          }
+        }
+      }
+      return;
+    }
     final pasta = await _pastaEnvio();
     if (!await pasta.exists()) return;
     await for (final f in pasta.list()) {
@@ -582,6 +624,11 @@ Future<void> _lerFila() async {
 /// Grava em disco o que ainda falta enviar das sessoes indicadas (apaga o arquivo da sessao que ficou vazia)
 Future<void> _gravarFila(Set<String> sessoes) async {
   try {
+    if (isWeb) {
+      await _gravarGuardado('_envio.json',
+          _fila.isEmpty ? null : jsonEncode(_fila.values.toList()));
+      return;
+    }
     final pasta = await _pastaEnvio();
     for (final s in sessoes) {
       final itens = _fila.values.where((j) => j['sessao'] == s).toList();
@@ -830,8 +877,10 @@ _Acao _acaoModo(ChatModel m, String atual) => _Acao(
               'Flutuante sobre a tela remota'),
           (kCadenaChatPainel, Icons.vertical_split_outlined,
               'Encaixado na lateral'),
-          (kCadenaChatJanela, Icons.open_in_new_rounded,
-              'Janela separada (outro monitor)'),
+          // no console web nao ha janela separada
+          if (!isWeb)
+            (kCadenaChatJanela, Icons.open_in_new_rounded,
+                'Janela separada (outro monitor)'),
         ])
           (o.$2, o.$3, o.$1 == atual, () => cadenaMudarModoChat(m, o.$1)),
       ],

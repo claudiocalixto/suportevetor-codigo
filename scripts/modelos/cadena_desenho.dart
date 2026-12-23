@@ -434,6 +434,8 @@ class _Pintor extends CustomPainter {
 
 // Barra de ferramentas (arrastavel pela alca)
 class _Painel extends StatelessWidget {
+  static const _foco = Color(0x14000000);
+  static const _toque = Color(0x22000000);
   final _Estado e;
   const _Painel(this.e);
 
@@ -444,6 +446,12 @@ class _Painel extends StatelessWidget {
       waitDuration: const Duration(milliseconds: 400),
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
+        // Cores fixas: a barra e sempre clara. As do tema escuro (navegador ou Windows escuro) sao quase pretas e
+        // opacas e cobriam o icone no foco
+        hoverColor: _foco,
+        focusColor: _foco,
+        highlightColor: _toque,
+        splashColor: _toque,
         onTap: aoClicar,
         child: Container(
           width: 38,
@@ -547,6 +555,10 @@ class _Painel extends StatelessWidget {
                       children: _cores
                           .map((cor) => InkWell(
                                 borderRadius: BorderRadius.circular(14),
+                                hoverColor: _foco,
+                                focusColor: _foco,
+                                highlightColor: _toque,
+                                splashColor: _toque,
                                 onTap: () {
                                   e.cor.value = cor;
                                   e.paleta.value = false;

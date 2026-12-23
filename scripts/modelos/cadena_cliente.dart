@@ -450,6 +450,8 @@ class _CadenaLiberacaoState extends State<_CadenaLiberacao>
     _encerradoPeloCliente = true;
     setState(() => _ate = 0);
     await bind.mainSetOption(key: kCadenaLiberadoAte, value: '');
+    // Aceite unico (cadena_aceite.rs): encerrar tambem tira o aceite ja dado a todos os tecnicos
+    await bind.mainSetOption(key: 'cadena-aceites', value: '');
   }
 
   @override

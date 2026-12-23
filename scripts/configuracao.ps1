@@ -131,4 +131,4 @@ $NomeConsole = if ($Marca.NomeConsole) { $Marca.NomeConsole } else { "Console$($
 
 # Versao do RustDesk usada (tag do GitHub)
 $TagRustDesk = Valor 'CADENA_TAG_RUSTDESK' $Cfg.TagRustDesk
-if (-not $TagRustDesk) { $TagRustDesk = '1.5.3' }
+if (-not $TagRustDesk) { $TagRustDesk = '1.5.5' }
