@@ -303,7 +303,13 @@ jobs:
 
       - name: Ferramentas
         run: |
-          brew install llvm create-dmg
+          # O Homebrew nao tem mais o llvm pronto para o Intel (compilaria do zero, por horas): la vale o llvm@18 da imagem
+          if [ "${{ matrix.job.arch }}" = "arm64" ]; then
+            brew install llvm create-dmg
+          else
+            brew install create-dmg
+            ls -l "$(brew --prefix llvm@18)/lib/libclang.dylib"
+          fi
           command -v pkg-config >/dev/null || brew install pkg-config
           wget -q https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
           unzip -q nasm-2.16.03-macosx.zip
